@@ -27,7 +27,6 @@
       <div class="types" id="types" role="group" aria-label="Skill type"></div>
     </div>
     <div class="scroll" id="scroll">
-      <div class="ruler row" id="ruler"><span>Skill</span><div class="marks" id="marks"></div><span class="num">Power</span><span>Grade</span></div>
       <div id="rows"></div>
       <p class="empty" id="empty" hidden></p>
     </div>
@@ -35,11 +34,11 @@
       <label for="bulkField">Set</label>
       <select id="bulkField"></select>
       <label for="pct" id="bulkLabel"></label>
+      <div class="track" id="pctTrack"><input type="range" id="pctRange" min="0" max="300" step="5" value="150" aria-label="Percent of original"></div>
       <input id="pct" type="number" min="0" max="2000" step="any" value="150" required><span id="bulkHint"></span>
       <button>Set values</button>
     </form>
   </section>
-  <aside class="detail" id="detail" aria-label="Skill details"></aside>
 </main>
 <section id="setup" class="setup" hidden>
   <h2>Find your game</h2>

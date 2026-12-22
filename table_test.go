@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"math"
 	"os"
 	"path/filepath"
@@ -138,9 +140,10 @@ func TestEditAndRestore(t *testing.T) {
 	}
 	base, stun := ts[0].base, 77.0
 	if err := writeAll(ts, build(t, ts, map[string]edit{
-		"2001-0-2":    {Power: ip(999), Cost: ip(5), Cast: ip(1), Delay: ip(2), Stun: &stun},
-		"130-65535-4": {Status: map[string]int{"1": 88}},
+		"2001-0-2":    {Power: ip(999), Cost: ip(5), Cast: ip(1), Delay: ip(2), Stun: &stun, Effects: map[string]int{"1.1": 70, "1.2": 4, "1.3": 3}},
+		"130-65535-4": {Effects: map[string]int{"1.1": 88}},
 		"118-65535-4": {Power: ip(900)},
+		"105-65535-4": {Effects: map[string]int{"0.1": 2500}},
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -157,8 +160,14 @@ func TestEditAndRestore(t *testing.T) {
 		if s.Orig.Power != 125 || s.Orig.Cost != 40 {
 			t.Errorf("%s: original values lost: %+v", f.lang, s.Orig)
 		}
-		if v := find(t, f, "130-65535-4").Game.Status[0]; v.Name != "Burn" || v.Value != 88 {
-			t.Errorf("%s: wrong status: %+v", f.lang, v)
+		if e := s.Game.Effects; len(e) != 3 || e["1.1"] != 70 || e["1.2"] != 4 || e["1.3"] != 3 || s.Orig.Effects["1.1"] != 100 {
+			t.Errorf("%s: wrong debuff: %+v", f.lang, s)
+		}
+		if s := find(t, f, "130-65535-4"); s.Effects[0].Name != "Burn" || s.Game.Effects["1.1"] != 88 {
+			t.Errorf("%s: wrong ailment: %+v", f.lang, s)
+		}
+		if s := find(t, f, "105-65535-4"); s.Game.Effects["0.1"] != 2500 {
+			t.Errorf("%s: wrong shield: %+v", f.lang, s)
 		}
 		if s := find(t, f, "118-65535-4"); s.Kind != "heal" || s.Game.Power != 900 {
 			t.Errorf("%s: wrong heal: %+v", f.lang, s)
@@ -178,11 +187,13 @@ func TestEditAndRestore(t *testing.T) {
 
 func TestRejectsBadEdits(t *testing.T) {
 	for name, e := range map[string]map[string]edit{
-		"negative power":     {"2001-0-2": {Power: ip(-1)}},
-		"field attack":       {"1-0-0": {Power: ip(1)}},
-		"unknown skill":      {"9999-0-2": {Power: ip(1)}},
-		"no power value":     {"105-65535-4": {Power: ip(1)}},
-		"slot is no ailment": {"2001-0-2": {Status: map[string]int{"1": 5}}},
+		"negative power":  {"2001-0-2": {Power: ip(-1)}},
+		"field attack":    {"1-0-0": {Power: ip(1)}},
+		"unknown skill":   {"9999-0-2": {Power: ip(1)}},
+		"no power value":  {"105-65535-4": {Power: ip(1)}},
+		"power as effect": {"2001-0-2": {Effects: map[string]int{"0.1": 5}}},
+		"empty slot":      {"2001-0-2": {Effects: map[string]int{"3.1": 5}}},
+		"tier too high":   {"2001-0-2": {Effects: map[string]int{"1.3": 4}}},
 	} {
 		if _, err := buildTable(fakeTable(), e); err == nil {
 			t.Errorf("%s was accepted", name)
@@ -213,5 +224,40 @@ func TestRefusesUnknownLayout(t *testing.T) {
 	le.PutUint32(b[8+72:], rowSize+8)
 	if _, err := rows(b); err == nil {
 		t.Error("a different row size was accepted")
+	}
+}
+
+// Someone who edited the game with the first version must keep their true originals.
+func TestKeepsFirstVersionBackup(t *testing.T) {
+	dir, bk := setup(t)
+	for _, l := range languages {
+		pac := filepath.Join(dir, "table"+l+".pac")
+		b, _ := os.ReadFile(pac)
+		i := bytes.Index(b, []byte("#TBL"))
+		tbl := b[i : len(b)-len("trailing data")]
+		orig := append([]byte(nil), tbl...)
+		n, err := normalise(tbl, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := sha256.Sum256(append(append(append([]byte(nil), b[:i]...), n...), "trailing data"...))
+		os.WriteFile(filepath.Join(bk, "table"+l+"-"+hex.EncodeToString(h[:])[:20]+".tbl"), orig, 0o644)
+
+		old := map[string]edit{"2001-0-2": {Power: ip(999)}, "130-65535-4": {Status: map[string]int{"1": 60}}}
+		migrate(old)
+		edited, err := buildTable(orig, old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(tbl, edited)
+		os.WriteFile(pac, b, 0o644)
+	}
+	for range 2 { // the second time it must use the copied backup
+		for _, f := range open(t, dir, bk) {
+			s, a := find(t, f, "2001-0-2"), find(t, f, "130-65535-4")
+			if s.Orig.Power != 125 || s.Game.Power != 999 || a.Orig.Effects["1.1"] != 20 || a.Game.Effects["1.1"] != 60 {
+				t.Errorf("%s: %+v %+v", f.lang, s, a)
+			}
+		}
 	}
 }

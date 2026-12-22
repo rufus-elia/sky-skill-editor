@@ -19,8 +19,55 @@ var le = binary.LittleEndian
 
 var damageIDs = map[uint32]bool{12: true, 13: true, 14: true, 15: true, 16: true, 17: true}
 var healIDs = map[uint32]bool{121: true, 122: true, 128: true}
-var statusNames = map[uint32]string{31: "Poison", 32: "Freeze", 33: "Petrify", 34: "Sleep", 35: "Burn",
-	36: "Seal", 37: "Mute", 38: "Blind", 39: "Confuse", 41: "Deathblow"}
+
+// Every other effect this app can edit. Each skill has five slots, and each slot holds
+// an effect ID and three values. Index is which of the three values a param is.
+type param struct {
+	Index int
+	Kind  string // chance, turns, tier, delay, percent, cp or shield
+}
+type effectDef struct {
+	Name   string
+	Group  string // ailment, up, down or other
+	Params []param
+}
+
+var effectDefs = func() map[uint32]effectDef {
+	m := map[uint32]effectDef{
+		22:  {"HP lost", "other", []param{{1, "percent"}}},
+		40:  {"Foresight", "other", []param{{1, "chance"}, {2, "turns"}}},
+		45:  {"Delay enemy", "other", []param{{1, "chance"}, {2, "delay"}}},
+		46:  {"Quick", "other", []param{{1, "chance"}}},
+		47:  {"Impede", "other", []param{{1, "chance"}}},
+		94:  {"Remove buffs", "other", []param{{1, "chance"}}},
+		95:  {"Cure ailments", "other", []param{{1, "chance"}}},
+		96:  {"Cure stat debuffs", "other", []param{{1, "chance"}}},
+		97:  {"Debuff immunity", "other", []param{{1, "chance"}, {2, "turns"}}},
+		120: {"Revive", "other", []param{{1, "percent"}}},
+		123: {"Heal", "other", []param{{1, "percent"}}},
+		125: {"Restore EP", "other", []param{{1, "percent"}}},
+		126: {"Gain CP", "other", []param{{1, "cp"}}},
+		129: {"HP regen", "other", []param{{1, "percent"}, {2, "turns"}}},
+		130: {"EP regen", "other", []param{{1, "percent"}, {2, "turns"}}},
+		131: {"CP regen", "other", []param{{1, "percent"}, {2, "turns"}}},
+		221: {"Steal bonus", "other", []param{{1, "chance"}}},
+		225: {"Shield", "other", []param{{1, "shield"}}},
+	}
+	for id, n := range map[uint32]string{31: "Poison", 32: "Freeze", 33: "Petrify", 34: "Sleep", 35: "Burn",
+		36: "Seal", 37: "Mute", 38: "Blind", 39: "Confuse", 41: "Deathblow"} {
+		m[id] = effectDef{n, "ailment", []param{{1, "chance"}}}
+	}
+	stat := []param{{1, "chance"}, {2, "turns"}, {3, "tier"}}
+	for i, n := range []string{"STR", "DEF", "ATS", "ADF", "SPD", "MOV"} {
+		m[80+uint32(i)] = effectDef{n + " up", "up", stat}
+		m[86+uint32(i)] = effectDef{n + " down", "down", stat}
+	}
+	m[92] = effectDef{"All stats up", "up", stat}
+	m[93] = effectDef{"All stats down", "down", stat}
+	return m
+}()
+
+var paramMax = map[string]float64{"chance": 999, "turns": 99, "tier": 3, "delay": 999, "percent": 999, "cp": 999, "shield": 99999}
 
 type tableFile struct {
 	pac       string // full path of the .pac
@@ -31,29 +78,34 @@ type tableFile struct {
 	base      string // fingerprint of the .pac ignoring editable values
 }
 
-type status struct {
-	Slot  int    `json:"slot"`
-	Name  string `json:"name"`
-	Value int    `json:"value"`
+type effectParam struct {
+	Key  string `json:"key"` // slot and value index, such as "1.2"
+	Kind string `json:"kind"`
+}
+type effect struct {
+	Name   string        `json:"name"`
+	Group  string        `json:"group"`
+	Params []effectParam `json:"params"`
 }
 type values struct {
-	Power  int      `json:"power"`
-	Cost   int      `json:"cost"`
-	Cast   int      `json:"cast"`
-	Delay  int      `json:"delay"`
-	Stun   float64  `json:"stun"`
-	Status []status `json:"status"`
+	Power   int            `json:"power"`
+	Cost    int            `json:"cost"`
+	Cast    int            `json:"cast"`
+	Delay   int            `json:"delay"`
+	Stun    float64        `json:"stun"`
+	Effects map[string]int `json:"effects"` // by effectParam.Key
 }
 type skill struct {
-	Key     string `json:"key"`
-	Name    string `json:"name"`
-	Desc    string `json:"desc"`
-	Char    int    `json:"char"`
-	Cat     int    `json:"cat"`
-	Element int    `json:"element"`
-	Kind    string `json:"kind"` // damage, heal or none
-	Orig    values `json:"orig"`
-	Game    values `json:"game"`
+	Key     string   `json:"key"`
+	Name    string   `json:"name"`
+	Desc    string   `json:"desc"`
+	Char    int      `json:"char"`
+	Cat     int      `json:"cat"`
+	Element int      `json:"element"`
+	Kind    string   `json:"kind"` // damage, heal or none
+	Effects []effect `json:"effects"`
+	Orig    values   `json:"orig"`
+	Game    values   `json:"game"`
 }
 type grade struct {
 	Power int    `json:"power"`
@@ -62,12 +114,32 @@ type grade struct {
 
 // edit holds only the fields that differ from the original.
 type edit struct {
-	Power  *int           `json:"power,omitempty"`
-	Cost   *int           `json:"cost,omitempty"`
-	Cast   *int           `json:"cast,omitempty"`
-	Delay  *int           `json:"delay,omitempty"`
-	Stun   *float64       `json:"stun,omitempty"`
+	Power   *int           `json:"power,omitempty"`
+	Cost    *int           `json:"cost,omitempty"`
+	Cast    *int           `json:"cast,omitempty"`
+	Delay   *int           `json:"delay,omitempty"`
+	Stun    *float64       `json:"stun,omitempty"`
+	Effects map[string]int `json:"effects,omitempty"` // by effectParam.Key
+
+	// Status is how the first version saved ailment chances, by slot. See migrate.
 	Status map[string]int `json:"status,omitempty"`
+}
+
+// migrate turns edits saved by the first version into the current form.
+func migrate(edits map[string]edit) {
+	for k, e := range edits {
+		if e.Status == nil {
+			continue
+		}
+		if e.Effects == nil {
+			e.Effects = map[string]int{}
+		}
+		for slot, v := range e.Status {
+			e.Effects[slot+".1"] = v
+		}
+		e.Status = nil
+		edits[k] = e
+	}
 }
 
 func cstr(b []byte, o uint64) string {
@@ -147,18 +219,47 @@ func powerSlot(r []byte) (int, string) {
 	return -1, "none"
 }
 
+// effectVal returns the bytes of value i (1 to 3) in a slot.
+func effectVal(r []byte, slot, i int) []byte { return r[48+slot*16+i*4:] }
+
+// eachParam calls fn for every editable effect value of a skill, power excluded.
+func eachParam(r []byte, fn func(slot int, d effectDef, p param)) {
+	ps, _ := powerSlot(r)
+	for s := 0; s < 5; s++ {
+		if s == ps {
+			continue
+		}
+		d := effectDefs[effID(r, s)]
+		for _, p := range d.Params {
+			fn(s, d, p)
+		}
+	}
+}
+
+func paramKey(slot int, p param) string { return fmt.Sprintf("%d.%d", slot, p.Index) }
+
 func readValues(r []byte) values {
 	v := values{Cost: int(le.Uint16(r[136:])), Cast: int(le.Uint16(r[132:])), Delay: int(le.Uint16(r[134:])),
-		Stun: float64(math.Float32frombits(le.Uint32(r[128:]))), Status: []status{}}
+		Stun: float64(math.Float32frombits(le.Uint32(r[128:]))), Effects: map[string]int{}}
 	if s, _ := powerSlot(r); s >= 0 {
 		v.Power = int(le.Uint32(effVal(r, s)))
 	}
-	for s := 0; s < 5; s++ {
-		if n, ok := statusNames[effID(r, s)]; ok {
-			v.Status = append(v.Status, status{s, n, int(le.Uint32(effVal(r, s)))})
-		}
-	}
+	eachParam(r, func(slot int, _ effectDef, p param) {
+		v.Effects[paramKey(slot, p)] = int(le.Uint32(effectVal(r, slot, p.Index)))
+	})
 	return v
+}
+
+func listEffects(r []byte) []effect {
+	out, last := []effect{}, -1
+	eachParam(r, func(slot int, d effectDef, p param) {
+		if slot != last {
+			out, last = append(out, effect{Name: d.Name, Group: d.Group}), slot
+		}
+		e := &out[len(out)-1]
+		e.Params = append(e.Params, effectParam{paramKey(slot, p), p.Kind})
+	})
+	return out
 }
 
 func inRange(name string, v, max float64) error {
@@ -198,20 +299,22 @@ func applyEdit(r []byte, e edit) error {
 		}
 		le.PutUint32(r[128:], math.Float32bits(float32(*e.Stun)))
 	}
-	for k, v := range e.Status {
-		if len(k) != 1 || k[0] < '0' || k[0] > '4' {
-			return errors.New("unknown status slot")
+	left := len(e.Effects)
+	var err error
+	eachParam(r, func(slot int, d effectDef, p param) {
+		v, ok := e.Effects[paramKey(slot, p)]
+		if !ok || err != nil {
+			return
 		}
-		s := int(k[0] - '0')
-		if _, ok := statusNames[effID(r, s)]; !ok {
-			return errors.New("this skill has no such status effect")
+		left--
+		if err = inRange(d.Name+" "+p.Kind, float64(v), paramMax[p.Kind]); err == nil {
+			le.PutUint32(effectVal(r, slot, p.Index), uint32(v))
 		}
-		if err := inRange("Status chance", float64(v), 999); err != nil {
-			return err
-		}
-		le.PutUint32(effVal(r, s), uint32(v))
+	})
+	if err == nil && left > 0 {
+		err = errors.New("this skill has no such effect")
 	}
-	return nil
+	return err
 }
 
 // buildTable returns the original table with the edits applied.
@@ -236,8 +339,9 @@ func buildTable(orig []byte, edits map[string]edit) ([]byte, error) {
 	return t, nil
 }
 
-// normalise blanks every value this app can edit.
-func normalise(t []byte) ([]byte, error) {
+// normalise blanks every value this app can edit. With v1 set, it blanks only what the
+// first version could edit, which is needed to find the backups that version made.
+func normalise(t []byte, v1 bool) ([]byte, error) {
 	c := append([]byte(nil), t...)
 	rs, err := rows(c)
 	if err != nil {
@@ -250,11 +354,11 @@ func normalise(t []byte) ([]byte, error) {
 		if s, _ := powerSlot(r); s >= 0 {
 			le.PutUint32(effVal(r, s), 0)
 		}
-		for s := 0; s < 5; s++ {
-			if _, ok := statusNames[effID(r, s)]; ok {
-				le.PutUint32(effVal(r, s), 0)
+		eachParam(r, func(slot int, d effectDef, p param) {
+			if !v1 || d.Group == "ailment" {
+				le.PutUint32(effectVal(r, slot, p.Index), 0)
 			}
-		}
+		})
 		copy(r[128:138], make([]byte, 10))
 	}
 	return c, nil
@@ -284,40 +388,53 @@ func openTable(pac, lang, backups string) (*tableFile, error) {
 		return nil, errors.New(filepath.Base(pac) + " has no skill table")
 	}
 	t.cur = append([]byte(nil), b[t.off:t.off+t.size]...)
-	norm, err := normalise(t.cur)
+	norm, err := normalise(t.cur, false)
 	if err != nil {
 		return nil, err
 	}
-	h := sha256.New()
-	h.Write(b[:t.off])
-	h.Write(norm)
-	h.Write(b[t.off+t.size:])
-	t.base = hex.EncodeToString(h.Sum(nil))[:20]
+	fingerprint := func(table []byte) string {
+		h := sha256.New()
+		h.Write(b[:t.off])
+		h.Write(table)
+		h.Write(b[t.off+t.size:])
+		return hex.EncodeToString(h.Sum(nil))[:20]
+	}
+	t.base = fingerprint(norm)
 
 	// The first time a game version is seen, its skill table is kept as the original.
-	bp := filepath.Join(backups, "table"+lang+"-"+t.base+".tbl")
-	if o, err := os.ReadFile(bp); err == nil {
-		on, err := normalise(o)
-		if err != nil || !bytes.Equal(on, norm) {
+	path := func(base string) string { return filepath.Join(backups, "table"+lang+"-"+base+".tbl") }
+	bp := path(t.base)
+	o, err := os.ReadFile(bp)
+	if err == nil {
+		if on, err := normalise(o, false); err != nil || !bytes.Equal(on, norm) {
 			return nil, errors.New("the saved backup does not match the game: " + bp)
 		}
 		t.orig = o
-	} else if os.IsNotExist(err) {
-		if err := os.MkdirAll(backups, 0o755); err != nil {
-			return nil, err
-		}
-		tmp := bp + ".tmp"
-		if err := os.WriteFile(tmp, t.cur, 0o644); err != nil {
-			return nil, err
-		}
-		if err := os.Rename(tmp, bp); err != nil {
-			return nil, err
-		}
-		t.orig = append([]byte(nil), t.cur...)
-	} else {
+		return t, nil
+	}
+	if !os.IsNotExist(err) {
 		return nil, err
 	}
-	return t, nil
+
+	// No backup under the current name. The first version may have made one.
+	t.orig = append([]byte(nil), t.cur...)
+	if n1, err := normalise(t.cur, true); err != nil {
+		return nil, err
+	} else if o, err := os.ReadFile(path(fingerprint(n1))); err == nil {
+		if on, err := normalise(o, false); err != nil || !bytes.Equal(on, norm) {
+			return nil, errors.New("the saved backup does not match the game: " + path(fingerprint(n1)))
+		}
+		t.orig = o
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err := os.MkdirAll(backups, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(bp+".tmp", t.orig, 0o644); err != nil {
+		return nil, err
+	}
+	return t, os.Rename(bp+".tmp", bp)
 }
 
 func openAll(pacDir, backups string) ([]*tableFile, error) {
@@ -415,7 +532,7 @@ func listSkills(t *tableFile) ([]skill, []grade, error) {
 		}
 		out = append(out, skill{Key: rowKey(r), Name: cstr(t.cur, le.Uint64(r[152:])),
 			Desc: cstr(t.cur, le.Uint64(r[168:])), Char: ch, Cat: int(r[16]), Element: int(r[17]),
-			Kind: kind, Orig: readValues(or[i]), Game: readValues(r)})
+			Kind: kind, Effects: listEffects(r), Orig: readValues(or[i]), Game: readValues(r)})
 	}
 	var gs []grade
 	if s, l, c, err := section(t.cur, "SkillPowerIcon"); err == nil && l == 16 {

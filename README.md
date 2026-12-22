@@ -2,7 +2,14 @@
 
 A Windows app for changing skill values in the Steam version of *Trails in the Sky 1st Chapter*. It is a single `.exe` with nothing to install.
 
-You can edit the power, CP/EP cost, cast time, delay, stun and status chances of every party member's normal attack, crafts and S-Crafts, and of all arts.
+Click a skill to open its sliders. For every party member's normal attack, crafts and S-Crafts, and for all arts, you can edit:
+
+- power, CP/EP cost, cast time, recovery time and stun
+- ailment chances, such as Burn or Seal
+- buffs and debuffs: chance, turns and strength
+- delay on enemies, healing, regen, shields, revive, CP gain and similar effects
+
+It changes effects a skill already has. It does not add, swap or remove them.
 
 ## Use it
 
@@ -20,6 +27,8 @@ A game update or Steam's file check can remove your edits. The app notices and o
 - Built against game version 1.06.3. If a later version changes the layout of the skill table, the app refuses to edit it.
 - Arts are shared by the whole party. Enemies and guest characters have their own copies of every skill they use, so they are not affected.
 - To make your arts instant, open **All skills**, choose **Arts**, and set **cast time** to 0% at the bottom.
+- Buff and debuff strength has three steps: 15, 30 and 45% (2, 4 and 6 for MOV). The game shares those percentages with enemies, so the app does not change them.
+- Turns set to 0 use the game's default length.
 - Edits are written to all five language files.
 - The app is not signed, so Windows may show an "unknown publisher" warning.
 - Settings, presets and backups are kept in `%APPDATA%\SkySkillEditor`.

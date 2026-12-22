@@ -285,6 +285,10 @@ func main() {
 			a.cfg = config{}
 		}
 	}
+	migrate(a.cfg.Applied)
+	for _, p := range a.cfg.Presets {
+		migrate(p)
+	}
 	k := make([]byte, 16)
 	rand.Read(k)
 	a.token = hex.EncodeToString(k)
