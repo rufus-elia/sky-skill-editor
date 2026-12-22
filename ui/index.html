@@ -32,9 +32,11 @@
       <p class="empty" id="empty" hidden></p>
     </div>
     <form class="bulk" id="bulk">
+      <label for="bulkField">Set</label>
+      <select id="bulkField"></select>
       <label for="pct" id="bulkLabel"></label>
-      <input id="pct" type="number" min="0" max="2000" step="5" value="150" required><span>% of original power</span>
-      <button>Set power</button>
+      <input id="pct" type="number" min="0" max="2000" step="any" value="150" required><span id="bulkHint"></span>
+      <button>Set values</button>
     </form>
   </section>
   <aside class="detail" id="detail" aria-label="Skill details"></aside>

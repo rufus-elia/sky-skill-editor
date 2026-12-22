@@ -67,7 +67,9 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:172px minmax(0,1fr) 
 .track .was{position:absolute;left:calc(8px + (100% - 16px)*var(--o));top:50%;width:2px;height:22px;margin:-11px 0 0 -1px;background:var(--text);opacity:.75}
 .empty{padding:36px 20px;color:var(--dim)}
 .bulk{display:flex;align-items:center;gap:10px;padding:12px 20px;border-top:1px solid var(--line);background:var(--panel)}
-.bulk input{width:76px}.bulk button{margin-left:auto}
+.bulk input{width:76px}
+select{font:inherit;color:inherit;background:#10162c;border:1px solid var(--line);border-radius:3px;padding:6px 8px}
+.bulk button{margin-left:auto}
 .detail{overflow:auto;padding:20px;border-left:1px solid var(--line);background:var(--panel)}
 .detail .sub{color:var(--dim);margin:4px 0 12px}
 .detail .desc{margin-bottom:16px;text-wrap:pretty}

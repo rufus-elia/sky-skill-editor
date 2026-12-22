@@ -18,7 +18,8 @@ A game update or Steam's file check can remove your edits. The app notices and o
 ## Good to know
 
 - Built against game version 1.06.3. If a later version changes the layout of the skill table, the app refuses to edit it.
-- Each art has one shared entry, so enemies that cast it are probably affected too.
+- Arts are shared by the whole party. Enemies and guest characters have their own copies of every skill they use, so they are not affected.
+- To make your arts instant, open **All skills**, choose **Arts**, and set **cast time** to 0% at the bottom.
 - Edits are written to all five language files.
 - The app is not signed, so Windows may show an "unknown publisher" warning.
 - Settings, presets and backups are kept in `%APPDATA%\SkySkillEditor`.

@@ -167,7 +167,7 @@ function renderDetail() {
   list.push(add('Delay after use', x => x.delay, (x, n) => x.delay = n, 9999, 'lower is faster'));
   if (s.kind === 'damage' || s.orig.stun) list.push(add('Stun', x => x.stun, (x, n) => x.stun = n, 99999));
   s.orig.status.forEach((st, i) => list.push(add(st.name + ' chance %', x => x.status[i].value, (x, n) => x.status[i].value = n, 999)));
-  const who = s.char >= 0 ? `${CHARS[s.char]}'s ${TYPES[s.cat].toLowerCase()}` : `${ELEMENTS[s.element]?.[0] ?? ''} art. Shared by everyone who can cast it, probably enemies too.`;
+  const who = s.char >= 0 ? `${CHARS[s.char]}'s ${TYPES[s.cat].toLowerCase()}` : `${ELEMENTS[s.element]?.[0] ?? ''} art. Enemies have their own versions, so they aren't affected.`;
   d.replaceChildren(el('h2', { textContent: s.name }), el('p', { className: 'sub', textContent: who }), ...(plain(s.desc) ? [el('p', { className: 'desc', textContent: plain(s.desc) })] : []), ...list,
     el('button', { id: 'resetOne', textContent: 'Reset this skill', onclick: () => { vals[s.key] = clone(s.orig); render(); } }));
   paintDetail();
@@ -186,10 +186,22 @@ function render() {
   $('rows').replaceChildren(...list.map(makeRow)); list.forEach(s => paintRow(s));
   $('ruler').hidden = !list.length; $('empty').hidden = !!list.length;
   $('empty').textContent = $('search').value ? `No skills match "${$('search').value}".` : group === 'edited' ? 'No edited skills yet. Change a skill and it appears here.' : 'No skills of this type here.';
-  const n = list.filter(s => s.kind !== 'none').length;
-  $('bulk').hidden = !n; $('bulkLabel').textContent = n === 1 ? 'Set the skill shown to' : `Set all ${n} skills shown to`;
+  renderBulk(list);
   $('marks').replaceChildren(...S.grades.filter(g => !g.text.includes('+')).map(g => { const i = el('i', { textContent: g.text, title: `${g.text} starts at ${g.power}` }); i.style.setProperty('--p', g.power / MAX); return i; }));
   paintTop(); renderDetail();
+}
+const BULK = { power: 'power', cast: 'cast time', delay: 'delay', cost: 'cost' };
+const BULK_START = { power: 150, cast: 0, delay: 50, cost: 50 };
+const bulkList = (list, f) => list.filter(s => f === 'power' ? s.kind !== 'none' : s.orig[f] > 0);
+function renderBulk(list) {
+  const f = $('bulkField'), was = f.value || 'power', usable = Object.keys(BULK).filter(k => bulkList(list, k).length);
+  $('bulk').hidden = !usable.length; if (!usable.length) return;
+  f.replaceChildren(...usable.map(k => el('option', { value: k, textContent: BULK[k] })));
+  f.value = usable.includes(was) ? was : usable[0];
+  if (f.value !== was) $('pct').value = BULK_START[f.value];
+  const n = bulkList(list, f.value).length;
+  $('bulkLabel').textContent = n === 1 ? 'of 1 skill shown to' : `of ${n} skills shown to`;
+  $('bulkHint').textContent = f.value === 'cast' ? '% of original (0 is instant)' : '% of original';
 }
 function renderPresets() {
   const p = Object.entries(S.presets ?? {});
@@ -200,10 +212,11 @@ function renderPresets() {
 
 $('search').oninput = () => { sel = null; render(); };
 $('bulk').onsubmit = e => {
-  e.preventDefault(); const pct = +$('pct').value, list = shown().filter(s => s.kind !== 'none');
-  for (const s of list) vals[s.key].power = Math.min(99999, Math.round(s.orig.power * pct / 100));
-  render(); toast(`Set ${list.length} ${list.length === 1 ? 'skill' : 'skills'} to ${pct}% of original power.`);
+  e.preventDefault(); const f = $('bulkField').value, pct = +$('pct').value, list = bulkList(shown(), f);
+  for (const s of list) vals[s.key][f] = Math.min(f === 'power' ? 99999 : 9999, Math.round(s.orig[f] * pct / 100));
+  render(); toast(`Set ${BULK[f]} of ${list.length} ${list.length === 1 ? 'skill' : 'skills'} to ${pct}% of original.`);
 };
+$('bulkField').onchange = () => { $('pct').value = BULK_START[$('bulkField').value]; renderBulk(shown()); };
 $('applyBtn').onclick = async () => {
   $('applyBtn').disabled = true; const j = await call('/api/apply', allEdits());
   if (j) { take(j); toast('Applied to the game. If it is open, restart it to see the changes.'); } else paintTop();
