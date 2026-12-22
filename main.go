@@ -24,6 +24,9 @@ import (
 //go:embed ui
 var uiFiles embed.FS
 
+// version is set when a release is built. See .github/workflows/build.yml.
+var version = "development build"
+
 const gameFolder = "Trails in the Sky 1st Chapter"
 
 type config struct {
@@ -107,11 +110,13 @@ func friendly(err error) string {
 }
 
 func (a *app) state() map[string]any {
-	out := map[string]any{"found": false, "presets": a.cfg.Presets, "dataDir": a.dir}
+	out := map[string]any{"found": false, "presets": a.cfg.Presets, "appVersion": version,
+		"backups": filepath.Join(a.dir, "backups"), "customPath": a.cfg.GamePath != ""}
 	d := a.findGame()
 	if d == "" {
 		return out
 	}
+	out["path"] = strings.TrimSuffix(d, filepath.Join(string(filepath.Separator), "pac", "steam"))
 	ts, err := openAll(d, filepath.Join(a.dir, "backups"))
 	if err != nil {
 		out["error"] = friendly(err)
@@ -127,7 +132,8 @@ func (a *app) state() map[string]any {
 	for _, t := range ts {
 		clean = clean && bytes.Equal(t.cur, t.orig)
 	}
-	out["found"], out["path"], out["skills"], out["grades"] = true, d, sk, gr
+	out["found"], out["gameVersion"], out["skills"], out["grades"] = true, ts[0].version, sk, gr
+	out["staleRanks"] = staleRanks(ts[0])
 	if clean && len(a.cfg.Applied) > 0 {
 		out["lost"] = a.cfg.Applied
 	}
@@ -202,11 +208,24 @@ func (a *app) routes() http.Handler {
 	m.HandleFunc("POST /api/path", a.api(func(r *http.Request) error {
 		var b struct{ Path string }
 		json.NewDecoder(r.Body).Decode(&b)
-		if pacDirOf(b.Path) == "" {
+		old := a.findGame()
+		b.Path = strings.Trim(strings.TrimSpace(b.Path), `"`)
+		// An empty path goes back to finding the game through Steam.
+		if b.Path != "" && pacDirOf(b.Path) == "" {
 			return errors.New("no game files in that folder. Choose the one that contains sora_1st.exe")
 		}
-		a.cfg.GamePath = strings.Trim(strings.TrimSpace(b.Path), `"`)
+		a.cfg.GamePath = b.Path
+		if old != "" && a.findGame() != old {
+			a.cfg.Applied = nil // those edits belong to the other copy of the game
+		}
 		return a.save()
+	}))
+	m.HandleFunc("POST /api/open-backups", a.api(func(r *http.Request) error {
+		d := filepath.Join(a.dir, "backups")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+		return openFolder(d)
 	}))
 	m.HandleFunc("POST /api/preset", a.api(func(r *http.Request) error {
 		var b struct {
@@ -255,8 +274,9 @@ func openWindow(url, dir string) {
 			if _, err := os.Stat(p); root == "" || err != nil {
 				continue
 			}
-			c := exec.Command(p, "--app="+url, "--user-data-dir="+filepath.Join(dir, "window"),
-				"--no-first-run", "--no-default-browser-check", "--window-size=1320,860")
+			// A guest window never signs in, so Edge doesn't offer to sync a new profile.
+			c := exec.Command(p, "--app="+url, "--guest", "--user-data-dir="+filepath.Join(dir, "browser"),
+				"--disable-sync", "--no-first-run", "--no-default-browser-check", "--window-size=1320,860")
 			if c.Start() == nil {
 				go c.Wait()
 				return
@@ -302,7 +322,13 @@ func main() {
 	if os.Getenv("SKYEDIT_NOOPEN") != "" {
 		fmt.Println(url)
 	} else {
-		openWindow(url, a.dir)
+		// Versions up to 1.0.1 kept a normal browser profile here, which Edge could sign in to.
+		go os.RemoveAll(filepath.Join(a.dir, "window"))
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			cache = base
+		}
+		openWindow(url, filepath.Join(cache, "SkySkillEditor"))
 	}
 	go func() {
 		idle := 0

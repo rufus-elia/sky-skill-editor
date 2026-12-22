@@ -12,6 +12,7 @@
   <h1>Sky Skill Editor</h1>
   <p id="status" role="status"></p>
   <div class="actions">
+    <button id="settingsBtn">Settings</button>
     <button id="presetsBtn">Presets</button>
     <button id="restoreBtn">Restore originals</button>
     <button id="discardBtn">Discard changes</button>
@@ -52,8 +53,22 @@
   <form id="presetForm"><input id="presetName" type="text" maxlength="60" required placeholder="Preset name" aria-label="Preset name"><button>Save preset</button></form>
   <button id="presetsClose">Close</button>
 </dialog>
+<dialog id="settings">
+  <h2>Settings</h2>
+  <form id="folderForm">
+    <label for="folder">Game folder</label>
+    <input id="folder" type="text" required spellcheck="false">
+    <div class="line"><button>Change folder</button><button type="button" id="folderAuto">Find through Steam</button></div>
+  </form>
+  <dl>
+    <div><dt>Game version</dt><dd id="gameVersion"></dd></div>
+    <div><dt>App version</dt><dd id="appVersion"></dd></div>
+    <div><dt>Backups<small id="backupsPath"></small></dt><dd><button id="openBackups">Open folder</button></dd></div>
+  </dl>
+  <button id="settingsClose">Close</button>
+</dialog>
 <dialog id="confirm"><h2></h2><p></p><div class="actions"><button value="no">Cancel</button><button value="yes" class="primary"></button></div></dialog>
-<div id="toast" role="alert"></div>
+<div id="toast" role="alert" popover="manual"></div>
 <script src="app.js"></script>
 </body>
 </html>

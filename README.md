@@ -28,9 +28,11 @@ A game update or Steam's file check can remove your edits. The app notices and o
 - Arts are shared by the whole party. Enemies and guest characters have their own copies of every skill they use, so they are not affected.
 - To make your arts instant, open **All skills**, choose **Arts**, and set **cast time** to 0% at the bottom.
 - Buff and debuff strength has three steps: 15, 30 and 45% (2, 4 and 6 for MOV). The game shares those percentages with enemies, so the app does not change them.
+- The rank letter shown in the game follows the power you set. Anything above 350 stays SS, the game's highest rank.
 - Turns set to 0 use the game's default length.
 - Edits are written to all five language files.
 - The app is not signed, so Windows may show an "unknown publisher" warning.
+- **Settings** shows the game folder, the game and app versions, and the backups folder. You can point the app at another copy of the game there.
 - Settings, presets and backups are kept in `%APPDATA%\SkySkillEditor`.
 
 ## Build it

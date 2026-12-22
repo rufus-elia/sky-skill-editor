@@ -91,8 +91,17 @@ dialog .actions{justify-content:flex-end}
 #presetList{list-style:none;margin:0 0 14px;padding:0;max-height:40vh;overflow:auto}
 #presetList li{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
 #presetList span{flex:1;min-width:0;overflow-wrap:anywhere}
-#presetsClose{margin-top:14px}
-#toast{position:fixed;left:50%;bottom:76px;translate:-50% 0;background:var(--text);color:#1b2038;padding:10px 18px;border-radius:3px;font-weight:500;max-width:min(620px,90vw);opacity:0;pointer-events:none;transition:opacity .15s}
+#presetsClose,#settingsClose{margin-top:14px}
+#settings{width:min(560px,92vw)}
+#folderForm{display:grid;gap:8px;margin-top:14px}
+#folderForm label{font-weight:500}
+#folderForm .line{display:flex;gap:8px}
+#settings dl{margin:20px 0 0}
+#settings dl div{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line)}
+#settings dt{font-weight:500;min-width:0}
+#settings dd{margin:0}
+#settings small{display:block;color:var(--dim);font-size:14.5px;font-weight:400;overflow-wrap:anywhere}
+#toast{position:fixed;inset:auto auto 76px 50%;margin:0;border:0;translate:-50% 0;background:var(--text);color:#1b2038;padding:10px 18px;border-radius:3px;font-weight:500;max-width:min(620px,90vw);opacity:0;pointer-events:none;transition:opacity .15s}
 #toast.show{opacity:1}#toast.bad{background:#f6b9aa}
 @media(max-width:1000px){main{grid-template-columns:136px minmax(0,1fr)}.top{flex-wrap:wrap}#status{order:3;flex-basis:100%}.rail button,.rail h2{padding-left:14px;padding-right:14px}.bulk{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

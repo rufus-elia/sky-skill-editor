@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os/exec"
 	"syscall"
 	"unsafe"
 )
@@ -36,6 +37,8 @@ func steamRoots() []string {
 	}
 	return out
 }
+
+func openFolder(dir string) error { return exec.Command("explorer.exe", dir).Start() }
 
 func isLocked(err error) bool {
 	var e syscall.Errno

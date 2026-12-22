@@ -62,15 +62,19 @@ func fakeTable() []byte {
 		le.PutUint32(r[128:], math.Float32bits(120))
 		le.PutUint16(r[134:], 120)
 		le.PutUint16(r[136:], 40)
+		le.PutUint16(r[142:], 282)
 		le.PutUint64(r[152:], name)
 	}
 	for i, g := range []grade{{80, "E"}, {350, "SS"}} {
 		o := str(g.Text)
 		le.PutUint32(t[icons+i*16:], uint32(g.Power))
+		le.PutUint32(t[icons+i*16+4:], uint32(285-i*12))
 		le.PutUint64(t[icons+i*16+8:], o)
 	}
 	return t
 }
+
+const trailing = "TXT_TITLE_PATCH_VER\x00Ver. 1.06.3\x00trailing data"
 
 func fakePac(lang string) []byte {
 	tbl, name := fakeTable(), "table"+lang+"/t_skill.tbl"
@@ -81,7 +85,7 @@ func fakePac(lang string) []byte {
 	b = append(append(b, name...), 0)
 	le.PutUint64(b[32:], uint64(len(tbl)))
 	le.PutUint64(b[40:], uint64(len(b)))
-	return append(append(b, tbl...), "trailing data"...)
+	return append(append(b, tbl...), trailing...)
 }
 
 func setup(t *testing.T) (dir, backups string) {
@@ -137,6 +141,9 @@ func TestEditAndRestore(t *testing.T) {
 	ts := open(t, dir, bk)
 	if len(ts) != len(languages) {
 		t.Fatalf("opened %d files", len(ts))
+	}
+	if ts[0].version != "1.06.3" {
+		t.Errorf("game version %q", ts[0].version)
 	}
 	base, stun := ts[0].base, 77.0
 	if err := writeAll(ts, build(t, ts, map[string]edit{
@@ -227,37 +234,90 @@ func TestRefusesUnknownLayout(t *testing.T) {
 	}
 }
 
-// Someone who edited the game with the first version must keep their true originals.
-func TestKeepsFirstVersionBackup(t *testing.T) {
-	dir, bk := setup(t)
-	for _, l := range languages {
-		pac := filepath.Join(dir, "table"+l+".pac")
-		b, _ := os.ReadFile(pac)
-		i := bytes.Index(b, []byte("#TBL"))
-		tbl := b[i : len(b)-len("trailing data")]
-		orig := append([]byte(nil), tbl...)
-		n, err := normalise(tbl, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h := sha256.Sum256(append(append(append([]byte(nil), b[:i]...), n...), "trailing data"...))
-		os.WriteFile(filepath.Join(bk, "table"+l+"-"+hex.EncodeToString(h[:])[:20]+".tbl"), orig, 0o644)
-
-		old := map[string]edit{"2001-0-2": {Power: ip(999)}, "130-65535-4": {Status: map[string]int{"1": 60}}}
-		migrate(old)
-		edited, err := buildTable(orig, old)
-		if err != nil {
-			t.Fatal(err)
-		}
-		copy(tbl, edited)
-		os.WriteFile(pac, b, 0o644)
+func rankOf(t *testing.T, tbl []byte, key string) int {
+	t.Helper()
+	rs, err := rows(tbl)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for range 2 { // the second time it must use the copied backup
-		for _, f := range open(t, dir, bk) {
-			s, a := find(t, f, "2001-0-2"), find(t, f, "130-65535-4")
-			if s.Orig.Power != 125 || s.Game.Power != 999 || a.Orig.Effects["1.1"] != 20 || a.Game.Effects["1.1"] != 60 {
-				t.Errorf("%s: %+v %+v", f.lang, s, a)
+	for _, r := range rs {
+		if rowKey(r) == key {
+			return int(le.Uint16(r[142:]))
+		}
+	}
+	t.Fatal("no row", key)
+	return 0
+}
+
+func TestRankFollowsPower(t *testing.T) {
+	for power, want := range map[int]int{0: 285, 80: 285, 349: 285, 350: 273, 9999: 273} {
+		b, err := buildTable(fakeTable(), map[string]edit{"2001-0-2": {Power: ip(power)}, "118-65535-4": {Power: ip(power)}, "62-0-1": {Cost: ip(1)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rankOf(t, b, "2001-0-2"); got != want {
+			t.Errorf("power %d: rank icon %d, want %d", power, got, want)
+		}
+		if rankOf(t, b, "118-65535-4") != 282 || rankOf(t, b, "62-0-1") != 282 {
+			t.Error("a rank changed on a heal or on a skill whose power was not edited")
+		}
+	}
+}
+
+// Someone who edited the game with an older version must keep their true originals.
+func TestKeepsOlderBackups(t *testing.T) {
+	for _, gen := range []int{gen1, gen2} {
+		dir, bk := setup(t)
+		for _, l := range languages {
+			pac := filepath.Join(dir, "table"+l+".pac")
+			b, _ := os.ReadFile(pac)
+			i := bytes.Index(b, []byte("#TBL"))
+			tbl := b[i : len(b)-len(trailing)]
+			orig := append([]byte(nil), tbl...)
+			n, err := normalise(tbl, gen)
+			if err != nil {
+				t.Fatal(err)
 			}
+			h := sha256.Sum256(append(append(append([]byte(nil), b[:i]...), n...), trailing...))
+			os.WriteFile(filepath.Join(bk, "table"+l+"-"+hex.EncodeToString(h[:])[:20]+".tbl"), orig, 0o644)
+
+			old := map[string]edit{"2001-0-2": {Power: ip(999)}, "130-65535-4": {Status: map[string]int{"1": 60}}}
+			migrate(old)
+			edited, err := buildTable(orig, old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rs, _ := rows(edited)
+			for _, r := range rs {
+				le.PutUint16(r[142:], 282) // older versions left the rank alone
+			}
+			copy(tbl, edited)
+			os.WriteFile(pac, b, 0o644)
+		}
+		for range 2 { // the second time it must use the copied backup
+			ts := open(t, dir, bk)
+			for _, f := range ts {
+				s, a := find(t, f, "2001-0-2"), find(t, f, "130-65535-4")
+				if s.Orig.Power != 125 || s.Game.Power != 999 || a.Orig.Effects["1.1"] != 20 || a.Game.Effects["1.1"] != 60 {
+					t.Errorf("gen %d %s: %+v %+v", gen, f.lang, s, a)
+				}
+				if !staleRanks(f) {
+					t.Errorf("gen %d %s: old rank not noticed", gen, f.lang)
+				}
+			}
+		}
+		ts := open(t, dir, bk)
+		if err := writeAll(ts, build(t, ts, map[string]edit{"2001-0-2": {Power: ip(999)}})); err != nil {
+			t.Fatal(err)
+		}
+		if ts = open(t, dir, bk); staleRanks(ts[0]) || rankOf(t, ts[0].cur, "2001-0-2") != 273 {
+			t.Error("rank still wrong after applying again")
+		}
+		if err := writeAll(ts, build(t, ts, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(ts[0].pac); !bytes.Equal(got, fakePac("_en")) {
+			t.Error("restore is not identical")
 		}
 	}
 }

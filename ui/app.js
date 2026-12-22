@@ -39,6 +39,7 @@ function loadEdits(edits) {
 let toastTimer;
 function toast(msg, bad) {
   const t = $('toast'); t.textContent = msg; t.className = 'show' + (bad ? ' bad' : '');
+  if (t.matches(':popover-open')) t.hidePopover(); t.showPopover(); // keeps it above an open window
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = bad ? 'bad' : '', bad ? 9000 : 3500);
 }
 async function call(path, body) {
@@ -60,7 +61,7 @@ function take(state, keep) {
   $('toast').className = '';
   S = state; skills = state.skills ?? []; byKey = Object.fromEntries(skills.map(s => [s.key, s]));
   $('editor').hidden = !state.found; $('setup').hidden = state.found || !!state.error;
-  document.querySelector('.top .actions').hidden = !state.found;
+  for (const id of ['presetsBtn', 'restoreBtn', 'discardBtn', 'applyBtn']) $(id).hidden = !state.found;
   const n = $('notice'); n.hidden = true; n.replaceChildren();
   if (state.error) { n.hidden = false; n.append(el('span', { textContent: state.error }), el('button', { textContent: 'Try again', onclick: start })); return; }
   if (!state.found) { $('status').textContent = ''; return; }
@@ -70,6 +71,11 @@ function take(state, keep) {
     n.append(el('span', { textContent: 'Your edits are no longer in the game. A game update or a Steam file check probably removed them.' }),
       el('button', { textContent: 'Load my edits', onclick: () => { const m = loadEdits(state.lost); n.hidden = true; toast(m ? `Loaded. ${m} skills no longer exist in this version.` : 'Loaded. Choose Apply to game to put them back.'); } }),
       el('button', { textContent: 'Dismiss', onclick: async () => { if (await call('/api/forget', {})) n.hidden = true; } }));
+  }
+  if (state.staleRanks) {
+    n.hidden = false;
+    n.append(el('span', { textContent: 'Some edited skills still show their old rank in the game. Close the game, then update them.' }),
+      el('button', { textContent: 'Update ranks', onclick: async () => { const j = await call('/api/apply', allEdits(s => s.game)); if (j) { take(j, true); toast('Ranks updated. Start the game to see them.'); } } }));
   }
   render();
 }
@@ -265,6 +271,21 @@ $('presetForm').onsubmit = async e => {
   e.preventDefault(); const name = $('presetName').value.trim(); if (!name) return;
   const j = await call('/api/preset', { name, edits: allEdits() }); if (j) { S.presets = j.presets; $('presetName').value = ''; renderPresets(); toast(`Saved ${name}.`); }
 };
+function renderSettings() {
+  $('folder').value = S.path ?? ''; $('folderAuto').hidden = !S.customPath;
+  $('gameVersion').textContent = S.gameVersion || (S.found ? 'Not stated in the game files' : 'Game not found');
+  $('appVersion').textContent = S.appVersion; $('backupsPath').textContent = S.backups;
+}
+async function changeFolder(path) {
+  if (S.found && skills.some(s => !same(vals[s.key], s.game))) { toast('Apply or discard your changes first, then change the folder.', true); return; }
+  const j = await call('/api/path', { path });
+  if (j) { take(j); renderSettings(); toast(j.found ? 'Game folder changed.' : 'Steam does not have the game. Enter its folder instead.', !j.found); }
+}
+$('settingsBtn').onclick = () => { renderSettings(); $('settings').showModal(); };
+$('settingsClose').onclick = () => $('settings').close();
+$('folderForm').onsubmit = e => { e.preventDefault(); changeFolder($('folder').value); };
+$('folderAuto').onclick = () => changeFolder('');
+$('openBackups').onclick = () => call('/api/open-backups', {});
 $('pathForm').onsubmit = async e => { e.preventDefault(); const j = await call('/api/path', { path: $('path').value }); if (j) take(j); };
 async function start() { const j = await call('/api/state'); if (j) take(j); }
 paintPct();

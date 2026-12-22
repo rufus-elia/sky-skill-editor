@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 const rowSize = 176
@@ -76,6 +77,7 @@ type tableFile struct {
 	cur       []byte // table as it is in the game now
 	orig      []byte // table before any edits
 	base      string // fingerprint of the .pac ignoring editable values
+	version   string // the game version it belongs to, if it says
 }
 
 type effectParam struct {
@@ -317,6 +319,65 @@ func applyEdit(r []byte, e edit) error {
 	return err
 }
 
+// rankIcon returns the icon the game uses for a power value, such as S or SS.
+func rankIcon(t []byte, power int) (uint16, bool) {
+	s, l, c, err := section(t, "SkillPowerIcon")
+	if err != nil || l != 16 || c == 0 {
+		return 0, false
+	}
+	best, icon := -1, uint16(0)
+	low, lowIcon := -1, uint16(0)
+	for i := 0; i < c; i++ {
+		p, ic := int(le.Uint32(t[s+i*l:])), uint16(le.Uint32(t[s+i*l+4:]))
+		if p <= power && p > best {
+			best, icon = p, ic
+		}
+		if low < 0 || p < low {
+			low, lowIcon = p, ic
+		}
+	}
+	if best < 0 {
+		icon = lowIcon
+	}
+	return icon, true
+}
+
+// The rank shown in the game is stored per skill, apart from its power.
+func rankBytes(r []byte) []byte { return r[142:144] }
+
+func setRank(t, r []byte) {
+	s, kind := powerSlot(r)
+	if kind != "damage" {
+		return
+	}
+	if ic, ok := rankIcon(t, int(le.Uint32(effVal(r, s)))); ok {
+		le.PutUint16(rankBytes(r), ic)
+	}
+}
+
+// staleRanks reports whether a skill's power was changed without updating its rank,
+// which versions up to 1.0.2 did.
+func staleRanks(t *tableFile) bool {
+	cur, err := rows(t.cur)
+	if err != nil {
+		return false
+	}
+	orig, err := rows(t.orig)
+	if err != nil {
+		return false
+	}
+	for i, r := range cur {
+		s, kind := powerSlot(r)
+		if !editable(r) || kind != "damage" || bytes.Equal(effVal(r, s)[:4], effVal(orig[i], s)[:4]) {
+			continue
+		}
+		if ic, ok := rankIcon(t.cur, int(le.Uint32(effVal(r, s)))); ok && ic != le.Uint16(rankBytes(r)) {
+			return true
+		}
+	}
+	return false
+}
+
 // buildTable returns the original table with the edits applied.
 func buildTable(orig []byte, edits map[string]edit) ([]byte, error) {
 	t := append([]byte(nil), orig...)
@@ -330,6 +391,9 @@ func buildTable(orig []byte, edits map[string]edit) ([]byte, error) {
 			if err := applyEdit(r, e); err != nil {
 				return nil, err
 			}
+			if e.Power != nil {
+				setRank(t, r)
+			}
 			done++
 		}
 	}
@@ -339,9 +403,16 @@ func buildTable(orig []byte, edits map[string]edit) ([]byte, error) {
 	return t, nil
 }
 
-// normalise blanks every value this app can edit. With v1 set, it blanks only what the
-// first version could edit, which is needed to find the backups that version made.
-func normalise(t []byte, v1 bool) ([]byte, error) {
+// The set of values the app edits has grown. Each generation gives the same game a
+// different fingerprint, so older ones are kept to find the backups they made.
+const (
+	gen1   = 1 // 1.0.0: power, cost, timing, stun and ailments
+	gen2   = 2 // 1.0.1 and 1.0.2: every effect
+	genNow = 3 // the rank icon as well
+)
+
+// normalise blanks every value that the given generation of this app can edit.
+func normalise(t []byte, gen int) ([]byte, error) {
 	c := append([]byte(nil), t...)
 	rs, err := rows(c)
 	if err != nil {
@@ -351,11 +422,14 @@ func normalise(t []byte, v1 bool) ([]byte, error) {
 		if !editable(r) {
 			continue
 		}
-		if s, _ := powerSlot(r); s >= 0 {
+		if s, kind := powerSlot(r); s >= 0 {
 			le.PutUint32(effVal(r, s), 0)
+			if gen >= 3 && kind == "damage" {
+				copy(rankBytes(r), []byte{0, 0})
+			}
 		}
 		eachParam(r, func(slot int, d effectDef, p param) {
-			if !v1 || d.Group == "ailment" {
+			if gen >= gen2 || d.Group == "ailment" {
 				le.PutUint32(effectVal(r, slot, p.Index), 0)
 			}
 		})
@@ -363,6 +437,8 @@ func normalise(t []byte, v1 bool) ([]byte, error) {
 	}
 	return c, nil
 }
+
+var gameVersion = regexp.MustCompile(`\x00Ver\. ?(\d+(?:\.\d+)+\w*)\x00`)
 
 var languages = []string{"_en", "", "_de", "_es", "_fr"}
 
@@ -388,7 +464,10 @@ func openTable(pac, lang, backups string) (*tableFile, error) {
 		return nil, errors.New(filepath.Base(pac) + " has no skill table")
 	}
 	t.cur = append([]byte(nil), b[t.off:t.off+t.size]...)
-	norm, err := normalise(t.cur, false)
+	if m := gameVersion.FindSubmatch(b); m != nil {
+		t.version = string(m[1])
+	}
+	norm, err := normalise(t.cur, genNow)
 	if err != nil {
 		return nil, err
 	}
@@ -404,29 +483,28 @@ func openTable(pac, lang, backups string) (*tableFile, error) {
 	// The first time a game version is seen, its skill table is kept as the original.
 	path := func(base string) string { return filepath.Join(backups, "table"+lang+"-"+base+".tbl") }
 	bp := path(t.base)
-	o, err := os.ReadFile(bp)
-	if err == nil {
-		if on, err := normalise(o, false); err != nil || !bytes.Equal(on, norm) {
-			return nil, errors.New("the saved backup does not match the game: " + bp)
+	for gen := genNow; gen >= gen1 && t.orig == nil; gen-- {
+		n, err := normalise(t.cur, gen)
+		if err != nil {
+			return nil, err
+		}
+		p := path(fingerprint(n))
+		o, err := os.ReadFile(p)
+		if os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if on, err := normalise(o, genNow); err != nil || !bytes.Equal(on, norm) {
+			return nil, errors.New("the saved backup does not match the game: " + p)
 		}
 		t.orig = o
-		return t, nil
-	}
-	if !os.IsNotExist(err) {
-		return nil, err
-	}
-
-	// No backup under the current name. The first version may have made one.
-	t.orig = append([]byte(nil), t.cur...)
-	if n1, err := normalise(t.cur, true); err != nil {
-		return nil, err
-	} else if o, err := os.ReadFile(path(fingerprint(n1))); err == nil {
-		if on, err := normalise(o, false); err != nil || !bytes.Equal(on, norm) {
-			return nil, errors.New("the saved backup does not match the game: " + path(fingerprint(n1)))
+		if gen == genNow {
+			return t, nil
 		}
-		t.orig = o
-	} else if !os.IsNotExist(err) {
-		return nil, err
+	}
+	if t.orig == nil {
+		t.orig = append([]byte(nil), t.cur...)
 	}
 	if err := os.MkdirAll(backups, 0o755); err != nil {
 		return nil, err
