@@ -56,6 +56,10 @@ To work on it without opening a window, set `SKYEDIT_NOOPEN=1` and open the addr
 
 ## Credits
 
-[KuroTools](https://github.com/nnguyen259/KuroTools) and [kuro_dlc_tool](https://github.com/eArmada8/kuro_dlc_tool) document the table and archive formats. The Alegreya fonts are under the SIL Open Font License; see `ui/fonts/LICENSE.txt`.
+[KuroTools](https://github.com/nnguyen259/KuroTools) and [kuro_dlc_tool](https://github.com/eArmada8/kuro_dlc_tool) document the table and archive formats.
+
+## License
+
+The code is under the [MIT License](LICENSE). The Alegreya fonts in `ui/fonts` have their own license, the [SIL Open Font License](ui/fonts/LICENSE.txt).
 
 This is an unofficial fan tool, not affiliated with Nihon Falcom or the game's publishers. It contains no game files.
