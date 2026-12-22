@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sky Skill Editor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 30 16 16 30 2 16z' fill='%23d8b267'/%3E%3Cpath d='M16 9 23 16 16 23 9 16z' fill='%231a2342'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Sky Skill Editor</h1>
+  <p id="status" role="status"></p>
+  <div class="actions">
+    <button id="presetsBtn">Presets</button>
+    <button id="restoreBtn">Restore originals</button>
+    <button id="discardBtn">Discard changes</button>
+    <button id="applyBtn" class="primary">Apply to game</button>
+  </div>
+</header>
+<div id="notice" class="notice" hidden></div>
+<main id="editor" hidden>
+  <nav class="rail" id="rail" aria-label="Skill groups"></nav>
+  <section class="list" aria-label="Skills">
+    <div class="tools">
+      <input type="search" id="search" placeholder="Search skills" aria-label="Search skills">
+      <div class="types" id="types" role="group" aria-label="Skill type"></div>
+    </div>
+    <div class="scroll" id="scroll">
+      <div class="ruler row" id="ruler"><span>Skill</span><div class="marks" id="marks"></div><span class="num">Power</span><span>Grade</span></div>
+      <div id="rows"></div>
+      <p class="empty" id="empty" hidden></p>
+    </div>
+    <form class="bulk" id="bulk">
+      <label for="pct" id="bulkLabel"></label>
+      <input id="pct" type="number" min="0" max="2000" step="5" value="150" required><span>% of original power</span>
+      <button>Set power</button>
+    </form>
+  </section>
+  <aside class="detail" id="detail" aria-label="Skill details"></aside>
+</main>
+<section id="setup" class="setup" hidden>
+  <h2>Find your game</h2>
+  <p>Paste the folder that contains <b>sora_1st.exe</b>. In Steam, right-click the game, then choose Manage and Browse local files.</p>
+  <form id="pathForm"><input id="path" type="text" required aria-label="Game folder" placeholder="C:\Program Files (x86)\Steam\steamapps\common\Trails in the Sky 1st Chapter"><button class="primary">Open game</button></form>
+</section>
+<dialog id="presets">
+  <h2>Presets</h2>
+  <p>Save your current values, then load them again after a game update.</p>
+  <ul id="presetList"></ul>
+  <form id="presetForm"><input id="presetName" type="text" maxlength="60" required placeholder="Preset name" aria-label="Preset name"><button>Save preset</button></form>
+  <button id="presetsClose">Close</button>
+</dialog>
+<dialog id="confirm"><h2></h2><p></p><div class="actions"><button value="no">Cancel</button><button value="yes" class="primary"></button></div></dialog>
+<div id="toast" role="alert"></div>
+<script src="app.js"></script>
+</body>
+</html>

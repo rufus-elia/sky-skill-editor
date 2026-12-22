@@ -1,0 +1,64 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # only used to publish releases for v* tags
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false # no dependencies to cache
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Check that it starts on Windows
+        env:
+          SKYEDIT_NOOPEN: "1"
+        run: |
+          go build -o smoke.exe .
+          ./smoke.exe > url.txt &
+          trap 'kill %1' EXIT
+          sleep 3
+          url=$(tr -d '\r\n' < url.txt)
+          curl -fsS "${url%%#*}" | grep -q "<title>Sky Skill Editor</title>"
+          curl -fsS -H "X-Token: ${url##*#}" "${url%%#*}api/state" | grep -q '"found"'
+
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -ldflags "-s -w -H windowsgui" -o SkySkillEditor.exe .
+          sha256sum SkySkillEditor.exe | tee SkySkillEditor.exe.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SkySkillEditor
+          path: |
+            SkySkillEditor.exe
+            SkySkillEditor.exe.sha256
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" SkySkillEditor.exe SkySkillEditor.exe.sha256 --generate-notes

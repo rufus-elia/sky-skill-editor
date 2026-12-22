@@ -1,0 +1,49 @@
+# Sky Skill Editor
+
+A Windows app for changing skill values in the Steam version of *Trails in the Sky 1st Chapter*. It is a single `.exe` with nothing to install.
+
+You can edit the power, CP/EP cost, cast time, delay, stun and status chances of every party member's normal attack, crafts and S-Crafts, and of all arts.
+
+## Use it
+
+1. Close the game.
+2. Run `SkySkillEditor.exe`. It finds the game through Steam, or asks for the folder.
+3. Change some values and choose **Apply to game**.
+4. Start the game.
+
+**Restore originals** puts everything back. The first time the app sees a game version, it saves that version's skill table as the original, so start from unmodded files.
+
+A game update or Steam's file check can remove your edits. The app notices and offers to load them again.
+
+## Good to know
+
+- Built against game version 1.06.3. If a later version changes the layout of the skill table, the app refuses to edit it.
+- Each art has one shared entry, so enemies that cast it are probably affected too.
+- Edits are written to all five language files.
+- The app is not signed, so Windows may show an "unknown publisher" warning.
+- Settings, presets and backups are kept in `%APPDATA%\SkySkillEditor`.
+
+## Build it
+
+You need Go 1.22 or newer. There are no other dependencies.
+
+```
+go test ./...
+go build -trimpath -ldflags "-s -w -H windowsgui" -o SkySkillEditor.exe .
+```
+
+GitHub Actions builds every push to `main`. Pushing a tag such as `v1.0.0` also publishes a release with the `.exe` attached.
+
+## How it works
+
+- `table.go` finds `t_skill.tbl` inside the `table*.pac` archives, changes values in place, reads them back to check, and handles backups.
+- `main.go` serves the interface on a random localhost port, protected by a token that changes on every run, and opens it in an Edge or Chrome app window.
+- `ui/` is plain HTML, CSS and JavaScript.
+
+To work on it without opening a window, set `SKYEDIT_NOOPEN=1` and open the address it prints. Set `SKYEDIT_GAME` to use a copy of the game folder instead of the real one.
+
+## Credits
+
+[KuroTools](https://github.com/nnguyen259/KuroTools) and [kuro_dlc_tool](https://github.com/eArmada8/kuro_dlc_tool) document the table and archive formats. The Alegreya fonts are under the SIL Open Font License; see `ui/fonts/LICENSE.txt`.
+
+This is an unofficial fan tool, not affiliated with Nihon Falcom or the game's publishers. It contains no game files.
