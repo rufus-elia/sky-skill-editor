@@ -70,14 +70,39 @@ var effectDefs = func() map[uint32]effectDef {
 
 var paramMax = map[string]float64{"chance": 999, "turns": 99, "tier": 3, "delay": 999, "percent": 999, "cp": 999, "shield": 99999}
 
+// part is one table inside a .pac.
+type part struct{ off, size int64 }
+
 type tableFile struct {
-	pac       string // full path of the .pac
-	lang      string
-	off, size int64  // where t_skill.tbl sits inside it
-	cur       []byte // table as it is in the game now
-	orig      []byte // table before any edits
-	base      string // fingerprint of the .pac ignoring editable values
-	version   string // the game version it belongs to, if it says
+	pac     string // full path of the .pac
+	lang    string
+	parts   []part // the skill table, then the quartz table if this app knows its format
+	cur     []byte // those tables, one after the other, as they are in the game now
+	orig    []byte // the same before any edits
+	items   []byte // item table, for quartz names
+	base    string // fingerprint of the .pac ignoring editable values
+	version string // the game version it belongs to, if it says
+}
+
+// split separates joined tables into the skill table and the quartz table.
+func (t *tableFile) split(b []byte) (skills, quartz []byte) {
+	n := t.parts[0].size
+	return b[:n:n], b[n:]
+}
+
+// build returns the original tables with the edits applied.
+func (t *tableFile) build(edits map[string]edit) ([]byte, error) {
+	se, qe := splitEdits(edits)
+	so, qo := t.split(t.orig)
+	s, err := buildTable(so, se)
+	if err != nil {
+		return nil, err
+	}
+	q, err := buildQuartz(qo, qe)
+	if err != nil {
+		return nil, err
+	}
+	return append(s, q...), nil
 }
 
 type effectParam struct {
@@ -123,6 +148,9 @@ type edit struct {
 	Stun    *float64       `json:"stun,omitempty"`
 	Effects map[string]int `json:"effects,omitempty"` // by effectParam.Key
 
+	// Elements is for quartz only: values by element number, "1" to "7".
+	Elements map[string]int `json:"elements,omitempty"`
+
 	// Status is how the first version saved ailment chances, by slot. See migrate.
 	Status map[string]int `json:"status,omitempty"`
 }
@@ -158,7 +186,7 @@ func cstr(b []byte, o uint64) string {
 // section returns the start, row length and row count of a named block.
 func section(t []byte, name string) (int, int, int, error) {
 	if len(t) < 8 || string(t[:4]) != "#TBL" {
-		return 0, 0, 0, errors.New("the skill table is not in a format this app knows")
+		return 0, 0, 0, errors.New("a game table is not in a format this app knows")
 	}
 	n := int(le.Uint32(t[4:]))
 	for i := 0; i < n && 8+(i+1)*80 <= len(t); i++ {
@@ -166,12 +194,12 @@ func section(t []byte, name string) (int, int, int, error) {
 		if string(bytes.TrimRight(h[:64], "\x00")) == name {
 			s, l, c := int(le.Uint32(h[68:])), int(le.Uint32(h[72:])), int(le.Uint32(h[76:]))
 			if s < 0 || l <= 0 || c < 0 || s+l*c > len(t) {
-				return 0, 0, 0, errors.New("the skill table looks damaged")
+				return 0, 0, 0, errors.New("a game table looks damaged")
 			}
 			return s, l, c, nil
 		}
 	}
-	return 0, 0, 0, fmt.Errorf("the skill table has no %s section", name)
+	return 0, 0, 0, fmt.Errorf("the game has no %s section", name)
 }
 
 func rows(t []byte) ([][]byte, error) {
@@ -272,6 +300,9 @@ func inRange(name string, v, max float64) error {
 }
 
 func applyEdit(r []byte, e edit) error {
+	if len(e.Elements) > 0 {
+		return errors.New("skills have no element values")
+	}
 	if e.Power != nil {
 		s, _ := powerSlot(r)
 		if s < 0 {
@@ -356,13 +387,15 @@ func setRank(t, r []byte) {
 }
 
 // staleRanks reports whether a skill's power was changed without updating its rank,
-// which versions up to 1.0.2 did.
+// which versions up to 1.0.1 did.
 func staleRanks(t *tableFile) bool {
-	cur, err := rows(t.cur)
+	cs, _ := t.split(t.cur)
+	ors, _ := t.split(t.orig)
+	cur, err := rows(cs)
 	if err != nil {
 		return false
 	}
-	orig, err := rows(t.orig)
+	orig, err := rows(ors)
 	if err != nil {
 		return false
 	}
@@ -371,7 +404,7 @@ func staleRanks(t *tableFile) bool {
 		if !editable(r) || kind != "damage" || bytes.Equal(effVal(r, s)[:4], effVal(orig[i], s)[:4]) {
 			continue
 		}
-		if ic, ok := rankIcon(t.cur, int(le.Uint32(effVal(r, s)))); ok && ic != le.Uint16(rankBytes(r)) {
+		if ic, ok := rankIcon(cs, int(le.Uint32(effVal(r, s)))); ok && ic != le.Uint16(rankBytes(r)) {
 			return true
 		}
 	}
@@ -407,14 +440,26 @@ func buildTable(orig []byte, edits map[string]edit) ([]byte, error) {
 // different fingerprint, so older ones are kept to find the backups they made.
 const (
 	gen1   = 1 // 1.0.0: power, cost, timing, stun and ailments
-	gen2   = 2 // 1.0.1 and 1.0.2: every effect
-	genNow = 3 // the rank icon as well
+	gen2   = 2 // 1.0.1: every effect
+	gen3   = 3 // 1.0.2: the rank icon as well
+	gen4   = 4 // 1.1.0: quartz as well
+	genNow = gen4
 )
 
-// normalise blanks every value that the given generation of this app can edit.
-func normalise(t []byte, gen int) ([]byte, error) {
-	c := append([]byte(nil), t...)
-	rs, err := rows(c)
+// normalise blanks every value that the given generation of this app can edit, and
+// returns the two tables joined. The quartz table may be empty.
+func normalise(skills, quartz []byte, gen int) ([]byte, error) {
+	c := append(append([]byte(nil), skills...), quartz...)
+	if gen >= gen4 && len(quartz) > 0 {
+		qs, err := quartzRows(c[len(skills):])
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range qs {
+			copy(r[quartzOff:quartzOff+elements], make([]byte, elements))
+		}
+	}
+	rs, err := rows(c[:len(skills)])
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +469,7 @@ func normalise(t []byte, gen int) ([]byte, error) {
 		}
 		if s, kind := powerSlot(r); s >= 0 {
 			le.PutUint32(effVal(r, s), 0)
-			if gen >= 3 && kind == "damage" {
+			if gen >= gen3 && kind == "damage" {
 				copy(rankBytes(r), []byte{0, 0})
 			}
 		}
@@ -450,41 +495,68 @@ func openTable(pac, lang, backups string) (*tableFile, error) {
 	if len(b) < 16 || string(b[:4]) != "FPAC" {
 		return nil, errors.New(filepath.Base(pac) + " is not a game archive this app knows")
 	}
-	want := "table" + lang + "/t_skill.tbl"
 	n := int(le.Uint32(b[4:]))
-	t := &tableFile{pac: pac, lang: lang}
-	for i := 0; i < n && 16+(i+1)*32 <= len(b); i++ {
-		e := b[16+i*32:]
-		if cstr(b, le.Uint64(e[8:])) == want {
-			t.size, t.off = int64(le.Uint64(e[16:])), int64(le.Uint64(e[24:]))
-			break
+	find := func(name string) part {
+		for i := 0; i < n && 16+(i+1)*32 <= len(b); i++ {
+			e := b[16+i*32:]
+			if cstr(b, le.Uint64(e[8:])) != "table"+lang+"/"+name {
+				continue
+			}
+			p := part{int64(le.Uint64(e[24:])), int64(le.Uint64(e[16:]))}
+			if p.size <= 0 || p.off <= 0 || p.off > int64(len(b)) || p.size > int64(len(b))-p.off {
+				break
+			}
+			return p
 		}
+		return part{}
 	}
-	if t.size <= 0 || t.off <= 0 || t.off > int64(len(b)) || t.size > int64(len(b))-t.off {
+	data := func(p part) []byte { return b[p.off : p.off+p.size] }
+
+	t := &tableFile{pac: pac, lang: lang, parts: []part{find("t_skill.tbl")}}
+	if t.parts[0].size == 0 {
 		return nil, errors.New(filepath.Base(pac) + " has no skill table")
 	}
-	t.cur = append([]byte(nil), b[t.off:t.off+t.size]...)
+	if q := find("t_orbment.tbl"); q.size > 0 {
+		if _, err := quartzRows(data(q)); err == nil {
+			t.parts = append(t.parts, q)
+		}
+	}
+	for _, p := range t.parts {
+		t.cur = append(t.cur, data(p)...)
+	}
+	if p := find("t_item.tbl"); p.size > 0 {
+		t.items = append([]byte(nil), data(p)...)
+	}
 	if m := gameVersion.FindSubmatch(b); m != nil {
 		t.version = string(m[1])
 	}
-	norm, err := normalise(t.cur, genNow)
+
+	skills, quartz := t.split(t.cur)
+	blank := func(joined []byte, gen int) ([]byte, error) {
+		s, q := t.split(joined)
+		return normalise(s, q, gen)
+	}
+	norm, err := blank(t.cur, genNow)
 	if err != nil {
 		return nil, err
 	}
-	fingerprint := func(table []byte) string {
-		h := sha256.New()
-		h.Write(b[:t.off])
-		h.Write(table)
-		h.Write(b[t.off+t.size:])
-		return hex.EncodeToString(h.Sum(nil))[:20]
+	// fingerprint identifies the whole archive with the given tables in place of its own.
+	fingerprint := func(tables []byte) string {
+		c := append([]byte(nil), b...)
+		for _, p := range t.parts {
+			copy(c[p.off:], tables[:p.size])
+			tables = tables[p.size:]
+		}
+		h := sha256.Sum256(c)
+		return hex.EncodeToString(h[:])[:20]
 	}
 	t.base = fingerprint(norm)
 
-	// The first time a game version is seen, its skill table is kept as the original.
+	// The first time a game version is seen, its tables are kept as the original.
 	path := func(base string) string { return filepath.Join(backups, "table"+lang+"-"+base+".tbl") }
 	bp := path(t.base)
 	for gen := genNow; gen >= gen1 && t.orig == nil; gen-- {
-		n, err := normalise(t.cur, gen)
+		n, err := blank(t.cur, gen)
 		if err != nil {
 			return nil, err
 		}
@@ -495,8 +567,15 @@ func openTable(pac, lang, backups string) (*tableFile, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		if on, err := normalise(o, genNow); err != nil || !bytes.Equal(on, norm) {
-			return nil, errors.New("the saved backup does not match the game: " + p)
+		if gen < gen4 && len(o) == len(skills) {
+			o = append(o, quartz...) // older versions never changed quartz
+		}
+		bad := errors.New("the saved backup does not match the game: " + p)
+		if len(o) != len(t.cur) {
+			return nil, bad
+		}
+		if on, err := blank(o, genNow); err != nil || !bytes.Equal(on, norm) {
+			return nil, bad
 		}
 		t.orig = o
 		if gen == genNow {
@@ -546,12 +625,27 @@ func writeAll(ts []*tableFile, next [][]byte) error {
 		}
 	}()
 	buf := func(t *tableFile, f *os.File) ([]byte, error) {
-		b := make([]byte, t.size)
-		_, err := io.ReadFull(io.NewSectionReader(f, t.off, t.size), b)
-		return b, err
+		var all []byte
+		for _, p := range t.parts {
+			b := make([]byte, p.size)
+			if _, err := io.ReadFull(io.NewSectionReader(f, p.off, p.size), b); err != nil {
+				return nil, err
+			}
+			all = append(all, b...)
+		}
+		return all, nil
+	}
+	put := func(t *tableFile, f *os.File, b []byte) error {
+		for _, p := range t.parts {
+			if _, err := f.WriteAt(b[:p.size], p.off); err != nil {
+				return err
+			}
+			b = b[p.size:]
+		}
+		return nil
 	}
 	for i, t := range ts {
-		if int64(len(next[i])) != t.size {
+		if len(next[i]) != len(t.cur) {
 			return errors.New("internal check failed: table size changed")
 		}
 		f, err := os.OpenFile(t.pac, os.O_RDWR, 0)
@@ -564,7 +658,7 @@ func writeAll(ts []*tableFile, next [][]byte) error {
 		}
 	}
 	for i, t := range ts {
-		_, err := fs[i].WriteAt(next[i], t.off)
+		err := put(t, fs[i], next[i])
 		if err == nil {
 			err = fs[i].Sync()
 		}
@@ -576,7 +670,7 @@ func writeAll(ts []*tableFile, next [][]byte) error {
 		}
 		if err != nil {
 			for j := 0; j <= i; j++ {
-				fs[j].WriteAt(ts[j].cur, ts[j].off)
+				put(ts[j], fs[j], ts[j].cur)
 			}
 			return fmt.Errorf("saving failed and the game files were put back: %w", err)
 		}
@@ -590,11 +684,13 @@ func writeAll(ts []*tableFile, next [][]byte) error {
 var errStale = errors.New("the game files changed while this app was open. Reload and try again")
 
 func listSkills(t *tableFile) ([]skill, []grade, error) {
-	cr, err := rows(t.cur)
+	cs, _ := t.split(t.cur)
+	ors, _ := t.split(t.orig)
+	cr, err := rows(cs)
 	if err != nil {
 		return nil, nil, err
 	}
-	or, err := rows(t.orig)
+	or, err := rows(ors)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -608,15 +704,15 @@ func listSkills(t *tableFile) ([]skill, []grade, error) {
 		if ch == 65535 {
 			ch = -1
 		}
-		out = append(out, skill{Key: rowKey(r), Name: cstr(t.cur, le.Uint64(r[152:])),
-			Desc: cstr(t.cur, le.Uint64(r[168:])), Char: ch, Cat: int(r[16]), Element: int(r[17]),
+		out = append(out, skill{Key: rowKey(r), Name: cstr(cs, le.Uint64(r[152:])),
+			Desc: cstr(cs, le.Uint64(r[168:])), Char: ch, Cat: int(r[16]), Element: int(r[17]),
 			Kind: kind, Effects: listEffects(r), Orig: readValues(or[i]), Game: readValues(r)})
 	}
 	var gs []grade
-	if s, l, c, err := section(t.cur, "SkillPowerIcon"); err == nil && l == 16 {
+	if s, l, c, err := section(cs, "SkillPowerIcon"); err == nil && l == 16 {
 		for i := 0; i < c; i++ {
-			g := t.cur[s+i*l:]
-			gs = append(gs, grade{int(le.Uint32(g)), cstr(t.cur, le.Uint64(g[8:]))})
+			g := cs[s+i*l:]
+			gs = append(gs, grade{int(le.Uint32(g)), cstr(cs, le.Uint64(g[8:]))})
 		}
 	}
 	return out, gs, nil

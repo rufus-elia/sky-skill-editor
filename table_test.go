@@ -76,16 +76,80 @@ func fakeTable() []byte {
 
 const trailing = "TXT_TITLE_PATCH_VER\x00Ver. 1.06.3\x00trailing data"
 
+type testQuartz struct {
+	id, element int
+	name        string
+	values      [elements]byte
+}
+
+var testQuartzes = []testQuartz{
+	{3700, 1, "Test Guard 1", [elements]byte{1}},
+	{4111, 5, "Test Haste 2", [elements]byte{0, 0, 0, 0, 2, 1, 2}},
+}
+
+// oneSection builds a table file with a single section followed by its text.
+func oneSection(name string, size int, rows [][]byte, text []byte) []byte {
+	t := make([]byte, 88)
+	copy(t, "#TBL")
+	le.PutUint32(t[4:], 1)
+	copy(t[8:], name)
+	le.PutUint32(t[76:], 88)
+	le.PutUint32(t[80:], uint32(size))
+	le.PutUint32(t[84:], uint32(len(rows)))
+	for _, r := range rows {
+		t = append(t, r...)
+	}
+	return append(t, text...)
+}
+
+func fakeQuartz() []byte {
+	var rs [][]byte
+	for _, q := range testQuartzes {
+		r := bytes.Repeat([]byte{0xAA}, quartzRow) // anything but zero, to catch stray writes
+		le.PutUint16(r, uint16(q.id))
+		copy(r[quartzOff:], q.values[:])
+		rs = append(rs, r)
+	}
+	return oneSection("QuartzParam", quartzRow, rs, nil)
+}
+
+func fakeItems() []byte {
+	var rs [][]byte
+	text := []byte{0}
+	for _, q := range testQuartzes {
+		r := make([]byte, itemRow)
+		le.PutUint32(r, uint32(q.id))
+		r[itemElement] = byte(q.element)
+		le.PutUint64(r[itemName:], uint64(88+len(testQuartzes)*itemRow+len(text)))
+		text = append(append(text, q.name...), 0)
+		rs = append(rs, r)
+	}
+	return oneSection("ItemTableData", itemRow, rs, text)
+}
+
+type testFile struct {
+	name string
+	data []byte
+}
+
 func fakePac(lang string) []byte {
-	tbl, name := fakeTable(), "table"+lang+"/t_skill.tbl"
-	b := make([]byte, 48)
+	return packFiles(lang, []testFile{{"t_item.tbl", fakeItems()}, {"t_orbment.tbl", fakeQuartz()}, {"t_skill.tbl", fakeTable()}})
+}
+
+func packFiles(lang string, files []testFile) []byte {
+	b := make([]byte, 16+32*len(files))
 	copy(b, "FPAC")
-	le.PutUint32(b[4:], 1)
-	le.PutUint64(b[24:], 48)
-	b = append(append(b, name...), 0)
-	le.PutUint64(b[32:], uint64(len(tbl)))
-	le.PutUint64(b[40:], uint64(len(b)))
-	return append(append(b, tbl...), trailing...)
+	le.PutUint32(b[4:], uint32(len(files)))
+	for i, f := range files {
+		le.PutUint64(b[16+32*i+8:], uint64(len(b)))
+		b = append(append(b, "table"+lang+"/"+f.name...), 0)
+	}
+	for i, f := range files {
+		le.PutUint64(b[16+32*i+16:], uint64(len(f.data)))
+		le.PutUint64(b[16+32*i+24:], uint64(len(b)))
+		b = append(b, f.data...)
+	}
+	return append(b, trailing...)
 }
 
 func setup(t *testing.T) (dir, backups string) {
@@ -127,7 +191,7 @@ func build(t *testing.T, ts []*tableFile, e map[string]edit) [][]byte {
 	t.Helper()
 	out := make([][]byte, len(ts))
 	for i, f := range ts {
-		b, err := buildTable(f.orig, e)
+		b, err := f.build(e)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -216,7 +280,7 @@ func TestDetectsOutsideChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteAt([]byte{9}, ts[1].off+300)
+	f.WriteAt([]byte{9}, ts[1].parts[0].off+300)
 	f.Close()
 	if err := writeAll(ts, next); err != errStale {
 		t.Fatalf("got %v", err)
@@ -266,15 +330,15 @@ func TestRankFollowsPower(t *testing.T) {
 
 // Someone who edited the game with an older version must keep their true originals.
 func TestKeepsOlderBackups(t *testing.T) {
-	for _, gen := range []int{gen1, gen2} {
+	for _, gen := range []int{gen1, gen2, gen3} {
 		dir, bk := setup(t)
 		for _, l := range languages {
 			pac := filepath.Join(dir, "table"+l+".pac")
 			b, _ := os.ReadFile(pac)
-			i := bytes.Index(b, []byte("#TBL"))
+			i := bytes.LastIndex(b, []byte("#TBL"))
 			tbl := b[i : len(b)-len(trailing)]
 			orig := append([]byte(nil), tbl...)
-			n, err := normalise(tbl, gen)
+			n, err := normalise(tbl, nil, gen)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -301,6 +365,9 @@ func TestKeepsOlderBackups(t *testing.T) {
 				if s.Orig.Power != 125 || s.Game.Power != 999 || a.Orig.Effects["1.1"] != 20 || a.Game.Effects["1.1"] != 60 {
 					t.Errorf("gen %d %s: %+v %+v", gen, f.lang, s, a)
 				}
+				if q := listQuartz(f); len(q) != 2 || q[1].Orig != q[1].Game || q[1].Orig.Elements != [elements]int{0, 0, 0, 0, 2, 1, 2} {
+					t.Errorf("gen %d %s: %+v", gen, f.lang, q)
+				}
 				if !staleRanks(f) {
 					t.Errorf("gen %d %s: old rank not noticed", gen, f.lang)
 				}
@@ -310,7 +377,7 @@ func TestKeepsOlderBackups(t *testing.T) {
 		if err := writeAll(ts, build(t, ts, map[string]edit{"2001-0-2": {Power: ip(999)}})); err != nil {
 			t.Fatal(err)
 		}
-		if ts = open(t, dir, bk); staleRanks(ts[0]) || rankOf(t, ts[0].cur, "2001-0-2") != 273 {
+		if ts = open(t, dir, bk); staleRanks(ts[0]) || rankOf(t, ts[0].cur[:ts[0].parts[0].size], "2001-0-2") != 273 {
 			t.Error("rank still wrong after applying again")
 		}
 		if err := writeAll(ts, build(t, ts, nil)); err != nil {
@@ -318,6 +385,104 @@ func TestKeepsOlderBackups(t *testing.T) {
 		}
 		if got, _ := os.ReadFile(ts[0].pac); !bytes.Equal(got, fakePac("_en")) {
 			t.Error("restore is not identical")
+		}
+	}
+}
+
+func TestQuartz(t *testing.T) {
+	dir, bk := setup(t)
+	ts := open(t, dir, bk)
+	base := ts[0].base
+	if q := listQuartz(ts[0]); len(q) != 2 || q[1].Name != "Test Haste 2" || q[1].Element != 5 || q[1].Key != "quartz-4111" {
+		t.Fatalf("%+v", q)
+	}
+	edits := map[string]edit{
+		"quartz-3700": {Elements: map[string]int{"1": 0, "5": 9, "7": 99}},
+		"2001-0-2":    {Power: ip(999)},
+	}
+	if err := writeAll(ts, build(t, ts, edits)); err != nil {
+		t.Fatal(err)
+	}
+	for i, l := range languages {
+		got, _ := os.ReadFile(filepath.Join(dir, "table"+l+".pac"))
+		want := fakePac(l)
+		q := ts[i].parts[1]
+		copy(want[q.off+88+quartzOff:], []byte{0, 0, 0, 0, 9, 0, 99})
+		copy(want[ts[i].parts[0].off:], got[ts[i].parts[0].off:][:ts[i].parts[0].size])
+		if !bytes.Equal(got, want) {
+			t.Errorf("table%s.pac: something other than the element values changed", l)
+		}
+	}
+	ts = open(t, dir, bk)
+	if ts[0].base != base {
+		t.Error("the fingerprint changed after a quartz edit")
+	}
+	for _, f := range ts {
+		q := listQuartz(f)
+		if q[0].Game.Elements != [elements]int{0, 0, 0, 0, 9, 0, 99} || q[0].Orig.Elements != [elements]int{1} || q[1].Game != q[1].Orig {
+			t.Errorf("%s: %+v", f.lang, q)
+		}
+		if find(t, f, "2001-0-2").Game.Power != 999 {
+			t.Error("the skill edit was lost")
+		}
+	}
+	// Taking the quartz edit away again must keep the skill edit.
+	if err := writeAll(ts, build(t, ts, map[string]edit{"2001-0-2": {Power: ip(999)}})); err != nil {
+		t.Fatal(err)
+	}
+	ts = open(t, dir, bk)
+	if q := listQuartz(ts[0]); q[0].Game != q[0].Orig || find(t, ts[0], "2001-0-2").Game.Power != 999 {
+		t.Error("edits are not independent")
+	}
+	if err := writeAll(ts, build(t, ts, nil)); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range languages {
+		if got, _ := os.ReadFile(filepath.Join(dir, "table"+l+".pac")); !bytes.Equal(got, fakePac(l)) {
+			t.Errorf("table%s.pac is not identical after restore", l)
+		}
+	}
+	for name, e := range map[string]map[string]edit{
+		"too high":          {"quartz-3700": {Elements: map[string]int{"1": 100}}},
+		"negative":          {"quartz-3700": {Elements: map[string]int{"1": -1}}},
+		"no such element":   {"quartz-3700": {Elements: map[string]int{"8": 1}}},
+		"element zero":      {"quartz-3700": {Elements: map[string]int{"0": 1}}},
+		"unknown quartz":    {"quartz-1": {Elements: map[string]int{"1": 1}}},
+		"elements on skill": {"2001-0-2": {Elements: map[string]int{"1": 1}}},
+	} {
+		if _, err := ts[0].build(e); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+// If a game version stores quartz differently, skills must still be editable.
+func TestSkillsWorkWithoutQuartz(t *testing.T) {
+	changed := fakeQuartz()
+	le.PutUint32(changed[80:], quartzRow/2)
+	for name, files := range map[string][]testFile{
+		"missing":        {{"t_skill.tbl", fakeTable()}},
+		"unknown layout": {{"t_orbment.tbl", changed}, {"t_skill.tbl", fakeTable()}},
+	} {
+		dir, bk := t.TempDir(), t.TempDir()
+		pac := packFiles("_en", files)
+		os.WriteFile(filepath.Join(dir, "table_en.pac"), pac, 0o644)
+		ts := open(t, dir, bk)
+		if len(listQuartz(ts[0])) != 0 {
+			t.Errorf("%s: quartz listed", name)
+		}
+		if err := writeAll(ts, build(t, ts, map[string]edit{"2001-0-2": {Power: ip(5)}})); err != nil {
+			t.Fatal(err)
+		}
+		ts = open(t, dir, bk)
+		if find(t, ts[0], "2001-0-2").Game.Power != 5 {
+			t.Errorf("%s: skill edit lost", name)
+		}
+		if err := writeAll(ts, build(t, ts, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(ts[0].pac); !bytes.Equal(got, pac) {
+			t.Errorf("%s: restore is not identical", name)
 		}
 	}
 }

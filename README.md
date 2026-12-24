@@ -1,6 +1,6 @@
 # Sky Skill Editor
 
-A Windows app for changing skill values in the Steam version of *Trails in the Sky 1st Chapter*. It is a single `.exe` with nothing to install.
+A Windows app for changing skill and quartz values in the Steam version of *Trails in the Sky 1st Chapter*. It is a single `.exe` with nothing to install.
 
 Click a skill to open its sliders. For every party member's normal attack, crafts and S-Crafts, and for all arts, you can edit:
 
@@ -9,7 +9,9 @@ Click a skill to open its sliders. For every party member's normal attack, craft
 - buffs and debuffs: chance, turns and strength
 - delay on enemies, healing, regen, shields, revive, CP gain and similar effects
 
-It changes effects a skill already has. It does not add, swap or remove them.
+Under **Quartz**, you can set how much of each element every quartz gives, which decides the arts it unlocks.
+
+The app changes effects a skill already has. It does not add, swap or remove them.
 
 ## Use it
 
@@ -29,6 +31,7 @@ A game update or Steam's file check can remove your edits. The app notices and o
 - To make your arts instant, open **All skills**, choose **Arts**, and set **cast time** to 0% at the bottom.
 - Buff and debuff strength has three steps: 15, 30 and 45% (2, 4 and 6 for MOV). The game shares those percentages with enemies, so the app does not change them.
 - The rank letter shown in the game follows the power you set. Anything above 350 stays SS, the game's highest rank.
+- Quartz element values can go from 0 to 99. No art needs more than 5 of an element.
 - Turns set to 0 use the game's default length.
 - Edits are written to all five language files.
 - The app is not signed, so Windows may show an "unknown publisher" warning.
@@ -48,7 +51,8 @@ GitHub Actions builds every push to `main`. Pushing a tag such as `v1.0.0` also 
 
 ## How it works
 
-- `table.go` finds `t_skill.tbl` inside the `table*.pac` archives, changes values in place, reads them back to check, and handles backups.
+- `table.go` finds the skill and quartz tables inside the `table*.pac` archives, changes values in place, reads them back to check, and handles backups.
+- `quartz.go` reads and edits the element values in `t_orbment.tbl`.
 - `main.go` serves the interface on a random localhost port, protected by a token that changes on every run, and opens it in an Edge or Chrome app window.
 - `ui/` is plain HTML, CSS and JavaScript.
 

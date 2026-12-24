@@ -133,6 +133,7 @@ func (a *app) state() map[string]any {
 		clean = clean && bytes.Equal(t.cur, t.orig)
 	}
 	out["found"], out["gameVersion"], out["skills"], out["grades"] = true, ts[0].version, sk, gr
+	out["quartz"] = listQuartz(ts[0])
 	out["staleRanks"] = staleRanks(ts[0])
 	if clean && len(a.cfg.Applied) > 0 {
 		out["lost"] = a.cfg.Applied
@@ -146,7 +147,7 @@ func (a *app) write(edits map[string]edit) error {
 	}
 	next := make([][]byte, len(a.tables))
 	for i, t := range a.tables {
-		n, err := buildTable(t.orig, edits)
+		n, err := t.build(edits)
 		if err != nil {
 			return err
 		}

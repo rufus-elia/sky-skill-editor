@@ -2,8 +2,10 @@
 const token = location.hash.slice(1), $ = id => document.getElementById(id);
 const CHARS = ['Estelle','Joshua','Schera','Olivier','Kloe','Agate','Tita','Zin'];
 const ELEMENTS = {1:['Earth','#c99a5b'],2:['Water','#5fa8ec'],3:['Fire','#ee7352'],4:['Wind','#5fc08a'],5:['Time','#a58be0'],6:['Space','#ecd16a'],7:['Mirage','#c8d2e6']};
-const TYPES = {1:'Normal attack',2:'Craft',3:'S-Craft',4:'Art'};
+const QUARTZ = 'quartz';
+const TYPES = {1:'Normal attack',2:'Craft',3:'S-Craft',4:'Art',[QUARTZ]:'Quartz'};
 const TIERS = ['', '15%', '30%', '45%'], MOVE_TIERS = ['', '2', '4', '6'];
+// skills holds quartz too, marked with cat QUARTZ, so both share editing, presets and search.
 let S = {}, skills = [], byKey = {}, vals = {}, group = 'c0', type = 0, opened = null;
 
 const clone = v => structuredClone(v);
@@ -15,6 +17,7 @@ const grade = p => { let g = S.grades?.[0]?.text ?? ''; for (const x of S.grades
 function diff(v, o) {
   const d = {};
   for (const f of ['power','cost','cast','delay','stun']) if (v[f] !== o[f]) d[f] = v[f];
+  v.elements?.forEach((n, i) => { if (n !== o.elements[i]) (d.elements ??= {})[i + 1] = n; });
   for (const k in v.effects) if (v.effects[k] !== o.effects[k]) (d.effects ??= {})[k] = v.effects[k];
   return d;
 }
@@ -29,7 +32,8 @@ function loadEdits(edits) {
   for (const s of skills) vals[s.key] = clone(s.orig);
   for (const [k, e] of Object.entries(edits ?? {})) {
     const v = vals[k]; if (!v) { missing++; continue; }
-    const { effects, status, ...rest } = e; Object.assign(v, rest);
+    const { effects, elements, status, ...rest } = e; Object.assign(v, rest);
+    for (const [n, x] of Object.entries(elements ?? {})) if (v.elements) v.elements[n - 1] = x;
     for (const [key, n] of Object.entries(effects ?? {})) if (key in v.effects) v.effects[key] = n;
   }
   render();
@@ -59,7 +63,7 @@ function ask(title, text, yes) {
 
 function take(state, keep) {
   $('toast').className = '';
-  S = state; skills = state.skills ?? []; byKey = Object.fromEntries(skills.map(s => [s.key, s]));
+  S = state; skills = [...state.skills ?? [], ...(state.quartz ?? []).map(q => ({ ...q, cat: QUARTZ, kind: QUARTZ, char: -1, effects: [] }))]; byKey = Object.fromEntries(skills.map(s => [s.key, s]));
   $('editor').hidden = !state.found; $('setup').hidden = state.found || !!state.error;
   for (const id of ['presetsBtn', 'restoreBtn', 'discardBtn', 'applyBtn']) $(id).hidden = !state.found;
   const n = $('notice'); n.hidden = true; n.replaceChildren();
@@ -69,7 +73,7 @@ function take(state, keep) {
   if (state.lost) {
     n.hidden = false;
     n.append(el('span', { textContent: 'Your edits are no longer in the game. A game update or a Steam file check probably removed them.' }),
-      el('button', { textContent: 'Load my edits', onclick: () => { const m = loadEdits(state.lost); n.hidden = true; toast(m ? `Loaded. ${m} skills no longer exist in this version.` : 'Loaded. Choose Apply to game to put them back.'); } }),
+      el('button', { textContent: 'Load my edits', onclick: () => { const m = loadEdits(state.lost); n.hidden = true; toast(m ? `Loaded. ${m} ${m === 1 ? 'entry' : 'entries'} could not be found in this version.` : 'Loaded. Choose Apply to game to put them back.'); } }),
       el('button', { textContent: 'Dismiss', onclick: async () => { if (await call('/api/forget', {})) n.hidden = true; } }));
   }
   if (state.staleRanks) {
@@ -80,10 +84,11 @@ function take(state, keep) {
   render();
 }
 
-const inGroup = s => group === 'all' || (group === 'edited' ? !same(vals[s.key], s.orig) : group[0] === 'c' ? s.char == group.slice(1) : s.cat === 4 && s.element == group.slice(1));
+const inGroup = s => group === QUARTZ ? s.cat === QUARTZ : group === 'all' ? s.cat !== QUARTZ : (group === 'edited' ? !same(vals[s.key], s.orig) : group[0] === 'c' ? s.char == group.slice(1) : s.cat === 4 && s.element == group.slice(1));
 function shown() {
   const q = $('search').value.trim().toLowerCase();
-  return skills.filter(s => (q ? (s.name + ' ' + (CHARS[s.char] ?? '')).toLowerCase().includes(q) : inGroup(s)) && (!type || s.cat === type));
+  const byElement = group === QUARTZ && !q;
+  return skills.filter(s => (q ? (s.name + ' ' + (CHARS[s.char] ?? '')).toLowerCase().includes(q) : inGroup(s)) && (!type || (byElement ? s.element : s.cat) === type));
 }
 
 function renderRail() {
@@ -93,14 +98,16 @@ function renderRail() {
     b.style.setProperty('--c', c); if (group === id && !$('search').value) { b.className = 'on'; b.setAttribute('aria-current', 'true'); } return b;
   };
   const h = t => el('h2', { textContent: t });
-  $('rail').replaceChildren(btn('all', 'All skills', 'var(--dim)'), btn('edited', 'Edited', 'var(--dim)', Object.keys(allEdits()).length),
+  $('rail').replaceChildren(btn('all', 'All skills', 'var(--dim)'), ...(S.quartz?.length ? [btn(QUARTZ, 'Quartz', 'var(--dim)')] : []), btn('edited', 'Edited', 'var(--dim)', Object.keys(allEdits()).length),
     h('Party'), ...CHARS.map((c, i) => btn('c' + i, c, 'var(--brass)')),
     h('Arts'), ...Object.entries(ELEMENTS).filter(([k]) => skills.some(s => s.cat === 4 && s.element == k)).map(([k, [n, c]]) => btn('e' + k, n, c)));
 }
 function renderTypes() {
   const artsOnly = group[0] === 'e' && group !== 'edited' && !$('search').value, party = group[0] === 'c' && !$('search').value;
+  const mixed = $('search').value || group === 'edited', byElement = group === QUARTZ && !$('search').value;
+  const kinds = [[1, 'Attacks'], [2, 'Crafts'], [3, 'S-Crafts'], [4, 'Arts'], [QUARTZ, 'Quartz']].filter(([k]) => !(party && k === 4) && (k !== QUARTZ || (mixed && S.quartz?.length)));
   $('types').hidden = artsOnly;
-  $('types').replaceChildren(...[[0, 'All'], [1, 'Attacks'], [2, 'Crafts'], [3, 'S-Crafts'], [4, 'Arts']].filter(([k]) => !(party && k === 4))
+  $('types').replaceChildren(...[[0, 'All'], ...(byElement ? Object.entries(ELEMENTS).map(([k, [n]]) => [+k, n]) : kinds)]
     .map(([k, l]) => { const b = el('button', { textContent: l, className: type === k ? 'on' : '', onclick: () => { type = k; opened = null; render(); } }); b.setAttribute('aria-pressed', type === k); return b; }));
 }
 // One slider with its number box. get and set work on the skill's current values.
@@ -129,6 +136,7 @@ function slider({ label, get, set, orig, max, step = 1, limit = 9999, unit = '',
 }
 
 function sliders(s) {
+  if (s.cat === QUARTZ) return quartzSliders(s);
   const v = vals[s.key], o = s.orig, basic = el('section'), single = el('section'), groups = [];
   const field = (label, key, max, extra) => basic.append(slider({ label, get: () => v[key], set: n => v[key] = n, orig: o[key], max, ...extra }));
   if (s.kind === 'damage') field('Power', 'power', 500, { step: 5, limit: 99999, marks: S.grades.filter(g => !g.text.includes('+') && g.power !== 80) });
@@ -161,8 +169,18 @@ function sliders(s) {
   return [basic, single, ...groups].filter(x => x.children.length);
 }
 
+function quartzSliders(s) {
+  const v = vals[s.key].elements, o = s.orig.elements, cols = [el('section'), el('section')];
+  Object.values(ELEMENTS).forEach(([label, c], i) => {
+    const f = slider({ label, get: () => v[i], set: n => v[i] = Math.round(n), orig: o[i], max: 10, limit: 99 });
+    f.style.setProperty('--c', c); cols[i < 4 ? 0 : 1].append(f);
+  });
+  return cols;
+}
+
 function summary(s) {
   const v = vals[s.key];
+  if (s.cat === QUARTZ) return v.elements.map((n, i) => n ? `${ELEMENTS[i + 1][0]} ${n}` : '').filter(Boolean).join(', ') || 'No elements';
   return s.effects.map(e => {
     const x = Object.fromEntries(e.params.map(p => [p.kind, v.effects[p.key]]));
     if (e.group === 'up' || e.group === 'down') return e.name.replace(/ (up|down)$/, '') + ' ' + (e.group === 'up' ? '↑' : '↓').repeat(x.tier || 1);
@@ -186,7 +204,7 @@ function paintRow(s) {
   r.classList.toggle('edited', !same(v, s.orig)); r.classList.toggle('open', isOpen);
   r.querySelector('.head').setAttribute('aria-expanded', isOpen);
   r.querySelector('.sum').textContent = r.querySelector('.sum').title = summary(s);
-  r.querySelector('.pow').textContent = s.kind === 'none' ? '' : v.power;
+  r.querySelector('.pow').textContent = v.power === undefined || s.kind === 'none' ? '' : v.power;
   r.querySelector('.grade').textContent = s.kind === 'damage' ? grade(v.power) : s.kind === 'heal' ? 'HP' : '';
   const reset = r.querySelector('.reset'); if (reset) reset.disabled = same(v, s.orig);
 }
@@ -196,7 +214,7 @@ function openBody(key) {
   const b = el('div', { className: 'body' });
   if (plain(s.desc)) b.append(el('p', { className: 'desc', textContent: plain(s.desc) }));
   b.append(el('div', { className: 'cols' }, ...sliders(s)),
-    el('button', { type: 'button', className: 'reset', textContent: 'Reset this skill', onclick: () => { vals[key] = clone(s.orig); openBody(key); touched(); } }));
+    el('button', { type: 'button', className: 'reset', textContent: `Reset this ${s.cat === QUARTZ ? 'quartz' : 'skill'}`, onclick: () => { vals[key] = clone(s.orig); openBody(key); touched(); } }));
   r.append(b);
 }
 function toggle(key) {
@@ -209,10 +227,15 @@ function toggle(key) {
 // Refreshes everything outside the sliders after a value changes.
 function touched() { if (byKey[opened]) paintRow(byKey[opened]); paintTop(); renderRail(); }
 
+// Such as "2 skills and 1 quartz".
+function tally(list) {
+  const q = list.filter(s => s.cat === QUARTZ).length, n = list.length - q;
+  return [n && `${n} ${n === 1 ? 'skill' : 'skills'}`, q && `${q} quartz`].filter(Boolean).join(' and ');
+}
 function paintTop() {
-  const pending = skills.filter(s => !same(vals[s.key], s.game)).length;
-  const live = skills.filter(s => !same(s.game, s.orig)).length;
-  $('status').textContent = pending ? `${pending} ${pending === 1 ? 'skill' : 'skills'} not applied yet` : live ? `${live} edited ${live === 1 ? 'skill' : 'skills'} in the game` : 'The game has its original values';
+  const changed = skills.filter(s => !same(vals[s.key], s.game)), inGame = skills.filter(s => !same(s.game, s.orig));
+  const pending = changed.length, live = inGame.length;
+  $('status').textContent = pending ? `${tally(changed)} not applied yet` : live ? `${tally(inGame)} edited in the game` : 'The game has its original values';
   $('applyBtn').disabled = $('discardBtn').disabled = !pending;
   $('restoreBtn').disabled = !live;
   window.onbeforeunload = pending ? e => e.preventDefault() : null;
@@ -222,12 +245,12 @@ function render() {
   const list = shown(); if (!list.some(s => s.key === opened)) opened = null;
   $('rows').replaceChildren(...list.map(makeRow)); if (opened) openBody(opened); list.forEach(paintRow);
   $('empty').hidden = !!list.length;
-  $('empty').textContent = $('search').value ? `No skills match "${$('search').value}".` : group === 'edited' ? 'No edited skills yet. Change a skill and it appears here.' : 'No skills of this type here.';
+  $('empty').textContent = $('search').value ? `Nothing matches "${$('search').value}".` : group === 'edited' ? 'Nothing edited yet. Change a skill or quartz and it appears here.' : 'No skills of this type here.';
   renderBulk(list); paintTop();
 }
 const BULK = { power: 'power', cast: 'cast time', delay: 'recovery time', cost: 'cost' };
 const BULK_START = { power: 150, cast: 0, delay: 50, cost: 50 };
-const bulkList = (list, f) => list.filter(s => f === 'power' ? s.kind !== 'none' : s.orig[f] > 0);
+const bulkList = (list, f) => list.filter(s => s.cat === QUARTZ ? false : f === 'power' ? s.kind !== 'none' : s.orig[f] > 0);
 function renderBulk(list) {
   const f = $('bulkField'), was = f.value || 'power', usable = Object.keys(BULK).filter(k => bulkList(list, k).length);
   $('bulk').hidden = !usable.length; if (!usable.length) return;
@@ -241,7 +264,7 @@ function renderBulk(list) {
 function renderPresets() {
   const p = Object.entries(S.presets ?? {});
   $('presetList').replaceChildren(...p.map(([name, e]) => el('li', {}, el('span', { textContent: name }),
-    el('button', { textContent: 'Load', onclick: () => { const m = loadEdits(e); $('presets').close(); toast(m ? `Loaded ${name}. ${m} skills no longer exist in this version.` : `Loaded ${name}. Choose Apply to game to use it.`); } }),
+    el('button', { textContent: 'Load', onclick: () => { const m = loadEdits(e); $('presets').close(); toast(m ? `Loaded ${name}. ${m} ${m === 1 ? 'entry' : 'entries'} could not be found in this version.` : `Loaded ${name}. Choose Apply to game to use it.`); } }),
     el('button', { textContent: 'Delete', onclick: async () => { const j = await call('/api/preset', { name, delete: true }); if (j) { take(j, true); renderPresets(); } } }))));
 }
 
@@ -262,7 +285,7 @@ $('applyBtn').onclick = async () => {
 };
 $('discardBtn').onclick = () => { for (const s of skills) vals[s.key] = clone(s.game); render(); toast('Changes discarded.'); };
 $('restoreBtn').onclick = async () => {
-  if (!await ask('Restore original values?', 'Every skill goes back to how it was before your first edit. Saved presets are kept.', 'Restore originals')) return;
+  if (!await ask('Restore original values?', 'Every skill and quartz goes back to how it was before your first edit. Saved presets are kept.', 'Restore originals')) return;
   const j = await call('/api/restore', {}); if (j) { take(j); toast('Original values restored.'); }
 };
 $('presetsBtn').onclick = () => { renderPresets(); $('presets').showModal(); };
