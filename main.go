@@ -134,6 +134,7 @@ func (a *app) state() map[string]any {
 	}
 	out["found"], out["gameVersion"], out["skills"], out["grades"] = true, ts[0].version, sk, gr
 	out["quartz"] = listQuartz(ts[0])
+	out["quartzChoices"] = quartzChoices(ts[0])
 	out["staleRanks"] = staleRanks(ts[0])
 	if clean && len(a.cfg.Applied) > 0 {
 		out["lost"] = a.cfg.Applied

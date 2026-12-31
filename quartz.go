@@ -17,13 +17,25 @@ const (
 	elementMax  = 99
 	quartzKey   = "quartz-"
 	itemRow     = 232
+	itemMarks   = 8   // offset of a text with letters, see fixedText
+	itemKind    = 24  // quartzKind for quartz
 	itemElement = 30  // main element, 1 to 7
+	itemSlots   = 44  // five effects of four numbers: ID and three values
+	itemFlats   = 128 // flat stats, see flatStats
 	itemName    = 200 // offset of the name's text
 	itemDesc    = 208
+	quartzKind  = 18
+	slotCount   = 5
+	slotSize    = 16
 )
 
+// quartzSlots holds the effects of a quartz: ID and three values each. An ID of 0 is a free slot.
+type quartzSlots [slotCount][4]int
+
 type quartzValues struct {
-	Elements [elements]int `json:"elements"`
+	Elements [elements]int       `json:"elements"`
+	Slots    quartzSlots         `json:"slots"`
+	Flats    [len(flatStats)]int `json:"flats"`
 }
 type quartz struct {
 	Key     string       `json:"key"`
@@ -51,9 +63,16 @@ func quartzRows(t []byte) ([][]byte, error) {
 
 func keyOfQuartz(r []byte) string { return fmt.Sprintf("%s%d", quartzKey, le.Uint16(r)) }
 
-func readQuartz(r []byte) (v quartzValues) {
+// readQuartz takes a quartz's row in the quartz table and its row in the item table, which may be nil.
+func readQuartz(r, item []byte) (v quartzValues) {
 	for i := range v.Elements {
 		v.Elements[i] = int(r[quartzOff+i])
+	}
+	if item != nil {
+		v.Slots = readSlots(item)
+		for i, f := range flatStats {
+			v.Flats[i] = int(int32(le.Uint32(item[itemFlats+f.at:])))
+		}
 	}
 	return v
 }
@@ -110,8 +129,8 @@ func listQuartz(t *tableFile) []quartz {
 	if len(t.parts) < 2 {
 		return out
 	}
-	_, cq := t.split(t.cur)
-	_, oq := t.split(t.orig)
+	_, cq, ci := t.split(t.cur)
+	_, oq, oi := t.split(t.orig)
 	cur, err := quartzRows(cq)
 	if err != nil {
 		return out
@@ -120,16 +139,10 @@ func listQuartz(t *tableFile) []quartz {
 	if err != nil || len(orig) != len(cur) {
 		return out
 	}
-	items := map[int][]byte{}
-	if s, l, c, err := section(t.items, "ItemTableData"); err == nil && l == itemRow {
-		for i := 0; i < c; i++ {
-			r := t.items[s+i*l : s+(i+1)*l]
-			items[int(le.Uint32(r))] = r
-		}
-	}
+	items, now, before := byID(t.items), byID(ci), byID(oi)
 	for i, r := range cur {
 		id := int(le.Uint16(r))
-		q := quartz{Key: keyOfQuartz(r), Name: fmt.Sprintf("Quartz %d", id), Orig: readQuartz(orig[i]), Game: readQuartz(r)}
+		q := quartz{Key: keyOfQuartz(r), Name: fmt.Sprintf("Quartz %d", id), Orig: readQuartz(orig[i], before[id]), Game: readQuartz(r, now[id])}
 		if it := items[id]; it != nil {
 			if n := cstr(t.items, le.Uint64(it[itemName:])); n != "" {
 				q.Name = n

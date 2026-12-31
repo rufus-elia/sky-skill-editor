@@ -55,9 +55,10 @@ var effectDefs = func() map[uint32]effectDef {
 		225: {"Shield", "other", []param{{1, "shield"}}},
 	}
 	for id, n := range map[uint32]string{31: "Poison", 32: "Freeze", 33: "Petrify", 34: "Sleep", 35: "Burn",
-		36: "Seal", 37: "Mute", 38: "Blind", 39: "Confuse", 41: "Deathblow"} {
-		m[id] = effectDef{n, "ailment", []param{{1, "chance"}}}
+		36: "Seal", 37: "Mute", 38: "Blind", 39: "Confuse"} {
+		m[id] = effectDef{n, "ailment", []param{{1, "chance"}, {2, "turns"}}}
 	}
+	m[41] = effectDef{"Deathblow", "ailment", []param{{1, "chance"}}}
 	stat := []param{{1, "chance"}, {2, "turns"}, {3, "tier"}}
 	for i, n := range []string{"STR", "DEF", "ATS", "ADF", "SPD", "MOV"} {
 		m[80+uint32(i)] = effectDef{n + " up", "up", stat}
@@ -76,24 +77,27 @@ type part struct{ off, size int64 }
 type tableFile struct {
 	pac     string // full path of the .pac
 	lang    string
-	parts   []part // the skill table, then the quartz table if this app knows its format
+	parts   []part // the skill table, then the quartz and item tables if this app knows their format
 	cur     []byte // those tables, one after the other, as they are in the game now
 	orig    []byte // the same before any edits
-	items   []byte // item table, for quartz names
+	items   []byte // item table, for names
 	base    string // fingerprint of the .pac ignoring editable values
 	version string // the game version it belongs to, if it says
 }
 
-// split separates joined tables into the skill table and the quartz table.
-func (t *tableFile) split(b []byte) (skills, quartz []byte) {
-	n := t.parts[0].size
-	return b[:n:n], b[n:]
+// split separates joined tables into the skill table, the quartz table and the item table.
+func (t *tableFile) split(b []byte) (skills, quartz, items []byte) {
+	var out [3][]byte
+	for i, p := range t.parts {
+		out[i], b = b[:p.size:p.size], b[p.size:]
+	}
+	return out[0], out[1], out[2]
 }
 
 // build returns the original tables with the edits applied.
 func (t *tableFile) build(edits map[string]edit) ([]byte, error) {
 	se, qe := splitEdits(edits)
-	so, qo := t.split(t.orig)
+	so, qo, io := t.split(t.orig)
 	s, err := buildTable(so, se)
 	if err != nil {
 		return nil, err
@@ -102,7 +106,11 @@ func (t *tableFile) build(edits map[string]edit) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(s, q...), nil
+	i, err := buildQuartzItems(io, qe)
+	if err != nil {
+		return nil, err
+	}
+	return append(append(s, q...), i...), nil
 }
 
 type effectParam struct {
@@ -148,8 +156,11 @@ type edit struct {
 	Stun    *float64       `json:"stun,omitempty"`
 	Effects map[string]int `json:"effects,omitempty"` // by effectParam.Key
 
-	// Elements is for quartz only: values by element number, "1" to "7".
+	// These are for quartz only: values by element number, "1" to "7", all effects if any
+	// of them differs, and stats by name.
 	Elements map[string]int `json:"elements,omitempty"`
+	Slots    *quartzSlots   `json:"slots,omitempty"`
+	Flats    map[string]int `json:"flats,omitempty"`
 
 	// Status is how the first version saved ailment chances, by slot. See migrate.
 	Status map[string]int `json:"status,omitempty"`
@@ -300,8 +311,8 @@ func inRange(name string, v, max float64) error {
 }
 
 func applyEdit(r []byte, e edit) error {
-	if len(e.Elements) > 0 {
-		return errors.New("skills have no element values")
+	if len(e.Elements) > 0 || e.Slots != nil || len(e.Flats) > 0 {
+		return errors.New("only quartz have these values")
 	}
 	if e.Power != nil {
 		s, _ := powerSlot(r)
@@ -389,8 +400,8 @@ func setRank(t, r []byte) {
 // staleRanks reports whether a skill's power was changed without updating its rank,
 // which versions up to 1.0.1 did.
 func staleRanks(t *tableFile) bool {
-	cs, _ := t.split(t.cur)
-	ors, _ := t.split(t.orig)
+	cs, _, _ := t.split(t.cur)
+	ors, _, _ := t.split(t.orig)
 	cur, err := rows(cs)
 	if err != nil {
 		return false
@@ -443,20 +454,29 @@ const (
 	gen2   = 2 // 1.0.1: every effect
 	gen3   = 3 // 1.0.2: the rank icon as well
 	gen4   = 4 // 1.1.0: quartz as well
-	genNow = gen4
+	gen5   = 5 // 1.2.0: the turns of ailments as well
+	gen6   = 6 // 1.3.0: the effects of quartz as well
+	genNow = gen6
 )
 
 // normalise blanks every value that the given generation of this app can edit, and
-// returns the two tables joined. The quartz table may be empty.
-func normalise(skills, quartz []byte, gen int) ([]byte, error) {
-	c := append(append([]byte(nil), skills...), quartz...)
+// returns the tables joined. The quartz table and the item table may be empty.
+func normalise(skills, quartz, items []byte, gen int) ([]byte, error) {
+	c := append(append(append([]byte(nil), skills...), quartz...), items...)
 	if gen >= gen4 && len(quartz) > 0 {
-		qs, err := quartzRows(c[len(skills):])
+		qs, err := quartzRows(c[len(skills) : len(skills)+len(quartz)])
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range qs {
 			copy(r[quartzOff:quartzOff+elements], make([]byte, elements))
+		}
+	}
+	if gen >= gen6 && len(items) > 0 {
+		for _, r := range itemRows(c[len(skills)+len(quartz):]) {
+			if r[itemKind] == quartzKind {
+				blankEffects(r)
+			}
 		}
 	}
 	rs, err := rows(c[:len(skills)])
@@ -474,7 +494,8 @@ func normalise(skills, quartz []byte, gen int) ([]byte, error) {
 			}
 		}
 		eachParam(r, func(slot int, d effectDef, p param) {
-			if gen >= gen2 || d.Group == "ailment" {
+			ailment := d.Group == "ailment"
+			if ailment && p.Kind == "chance" || !ailment && gen >= gen2 || gen >= gen5 {
 				le.PutUint32(effectVal(r, slot, p.Index), 0)
 			}
 		})
@@ -519,6 +540,9 @@ func openTable(pac, lang, backups string) (*tableFile, error) {
 	if q := find("t_orbment.tbl"); q.size > 0 {
 		if _, err := quartzRows(data(q)); err == nil {
 			t.parts = append(t.parts, q)
+			if i := find("t_item.tbl"); i.size > 0 && len(itemRows(data(i))) > 0 {
+				t.parts = append(t.parts, i)
+			}
 		}
 	}
 	for _, p := range t.parts {
@@ -531,10 +555,10 @@ func openTable(pac, lang, backups string) (*tableFile, error) {
 		t.version = string(m[1])
 	}
 
-	skills, quartz := t.split(t.cur)
+	skills, quartz, items := t.split(t.cur)
 	blank := func(joined []byte, gen int) ([]byte, error) {
-		s, q := t.split(joined)
-		return normalise(s, q, gen)
+		s, q, i := t.split(joined)
+		return normalise(s, q, i, gen)
 	}
 	norm, err := blank(t.cur, genNow)
 	if err != nil {
@@ -569,6 +593,9 @@ func openTable(pac, lang, backups string) (*tableFile, error) {
 		}
 		if gen < gen4 && len(o) == len(skills) {
 			o = append(o, quartz...) // older versions never changed quartz
+		}
+		if gen < gen6 && len(o) == len(skills)+len(quartz) {
+			o = append(o, items...) // or items
 		}
 		bad := errors.New("the saved backup does not match the game: " + p)
 		if len(o) != len(t.cur) {
@@ -684,8 +711,8 @@ func writeAll(ts []*tableFile, next [][]byte) error {
 var errStale = errors.New("the game files changed while this app was open. Reload and try again")
 
 func listSkills(t *tableFile) ([]skill, []grade, error) {
-	cs, _ := t.split(t.cur)
-	ors, _ := t.split(t.orig)
+	cs, _, _ := t.split(t.cur)
+	ors, _, _ := t.split(t.orig)
 	cr, err := rows(cs)
 	if err != nil {
 		return nil, nil, err

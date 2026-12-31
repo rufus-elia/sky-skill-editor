@@ -15,16 +15,17 @@ func ip(i int) *int { return &i }
 type testRow struct {
 	id, char, cat int
 	name          string
-	effects       [][2]uint32 // effect ID, value 1
+	effects       [][]uint32 // effect ID and its first values
 }
 
 var testRows = []testRow{
-	{1, 0, 0, "", [][2]uint32{{3, 100}}},                          // field attack, must stay untouched
-	{62, 0, 1, "Test Attack", [][2]uint32{{12, 100}}},             // normal attack
-	{2001, 0, 2, "Test Craft", [][2]uint32{{13, 125}, {86, 100}}}, // craft
-	{130, 65535, 4, "Test Fire", [][2]uint32{{15, 175}, {35, 20}}},
-	{118, 65535, 4, "Test Heal", [][2]uint32{{128, 500}}},
-	{105, 65535, 4, "Test Guard", [][2]uint32{{225, 1000}}}, // no power value
+	{1, 0, 0, "", [][]uint32{{3, 100}}},                          // field attack, must stay untouched
+	{62, 0, 1, "Test Attack", [][]uint32{{12, 100}}},             // normal attack
+	{2001, 0, 2, "Test Craft", [][]uint32{{13, 125}, {86, 100}}}, // craft
+	{130, 65535, 4, "Test Fire", [][]uint32{{15, 175}, {35, 20, 3}}},
+	{118, 65535, 4, "Test Heal", [][]uint32{{128, 500}}},
+	{105, 65535, 4, "Test Guard", [][]uint32{{225, 1000}}}, // no power value
+	{2105, 1, 3, "Test Fang", [][]uint32{{12, 325}, {41, 20}}},
 }
 
 // fakeTable builds a small skill table in the game's format, with made-up skills.
@@ -56,8 +57,9 @@ func fakeTable() []byte {
 		le.PutUint32(r[2:], uint32(x.char))
 		r[16] = byte(x.cat)
 		for j, e := range x.effects {
-			le.PutUint32(r[48+j*16:], e[0])
-			le.PutUint32(r[52+j*16:], e[1])
+			for k, v := range e {
+				le.PutUint32(r[48+j*16+k*4:], v)
+			}
 		}
 		le.PutUint32(r[128:], math.Float32bits(120))
 		le.PutUint16(r[134:], 120)
@@ -80,11 +82,16 @@ type testQuartz struct {
 	id, element int
 	name        string
 	values      [elements]byte
+	slots       quartzSlots
+	flats       map[int]int // by offset from itemFlats
+	marks, desc string
 }
 
 var testQuartzes = []testQuartz{
-	{3700, 1, "Test Guard 1", [elements]byte{1}},
-	{4111, 5, "Test Haste 2", [elements]byte{0, 0, 0, 0, 2, 1, 2}},
+	{id: 3700, element: 1, name: "Test Guard 1", values: [elements]byte{1}, slots: quartzSlots{{1059, 100, 4}}},
+	{id: 4111, element: 5, name: "Test Haste 2", values: [elements]byte{0, 0, 0, 0, 2, 1, 2}, slots: quartzSlots{{1021, 50}}, flats: map[int]int{16: 20}},
+	{id: 4302, element: 7, name: "Test Impede 3", values: [elements]byte{0, 0, 0, 0, 0, 0, 3}, slots: quartzSlots{{47, 90}, {45, 90, 10}}, marks: "H", desc: "Impedes (90%% chance)"},
+	{id: 4040, element: 4, name: "Test Scent", values: [elements]byte{3, 3, 3, 3}, slots: quartzSlots{{1079, 200}, {1077, 70}}, marks: "H", desc: "Smells"},
 }
 
 // oneSection builds a table file with a single section followed by its text.
@@ -120,8 +127,22 @@ func fakeItems() []byte {
 		r := make([]byte, itemRow)
 		le.PutUint32(r, uint32(q.id))
 		r[itemElement] = byte(q.element)
-		le.PutUint64(r[itemName:], uint64(88+len(testQuartzes)*itemRow+len(text)))
-		text = append(append(text, q.name...), 0)
+		r[itemKind] = quartzKind
+		for i, e := range q.slots {
+			for k, v := range e {
+				le.PutUint32(r[itemSlots+i*slotSize+k*4:], uint32(v))
+			}
+		}
+		for at, v := range q.flats {
+			le.PutUint32(r[itemFlats+at:], uint32(v))
+		}
+		for _, x := range []struct {
+			at   int
+			text string
+		}{{itemMarks, q.marks}, {itemName, q.name}, {itemDesc, q.desc}} {
+			le.PutUint64(r[x.at:], uint64(88+len(testQuartzes)*itemRow+len(text)))
+			text = append(append(text, x.text...), 0)
+		}
 		rs = append(rs, r)
 	}
 	return oneSection("ItemTableData", itemRow, rs, text)
@@ -212,7 +233,7 @@ func TestEditAndRestore(t *testing.T) {
 	base, stun := ts[0].base, 77.0
 	if err := writeAll(ts, build(t, ts, map[string]edit{
 		"2001-0-2":    {Power: ip(999), Cost: ip(5), Cast: ip(1), Delay: ip(2), Stun: &stun, Effects: map[string]int{"1.1": 70, "1.2": 4, "1.3": 3}},
-		"130-65535-4": {Effects: map[string]int{"1.1": 88}},
+		"130-65535-4": {Effects: map[string]int{"1.1": 88, "1.2": 5}},
 		"118-65535-4": {Power: ip(900)},
 		"105-65535-4": {Effects: map[string]int{"0.1": 2500}},
 	})); err != nil {
@@ -234,7 +255,7 @@ func TestEditAndRestore(t *testing.T) {
 		if e := s.Game.Effects; len(e) != 3 || e["1.1"] != 70 || e["1.2"] != 4 || e["1.3"] != 3 || s.Orig.Effects["1.1"] != 100 {
 			t.Errorf("%s: wrong debuff: %+v", f.lang, s)
 		}
-		if s := find(t, f, "130-65535-4"); s.Effects[0].Name != "Burn" || s.Game.Effects["1.1"] != 88 {
+		if s := find(t, f, "130-65535-4"); s.Effects[0].Name != "Burn" || s.Game.Effects["1.1"] != 88 || s.Game.Effects["1.2"] != 5 || s.Orig.Effects["1.2"] != 3 {
 			t.Errorf("%s: wrong ailment: %+v", f.lang, s)
 		}
 		if s := find(t, f, "105-65535-4"); s.Game.Effects["0.1"] != 2500 {
@@ -265,6 +286,8 @@ func TestRejectsBadEdits(t *testing.T) {
 		"power as effect": {"2001-0-2": {Effects: map[string]int{"0.1": 5}}},
 		"empty slot":      {"2001-0-2": {Effects: map[string]int{"3.1": 5}}},
 		"tier too high":   {"2001-0-2": {Effects: map[string]int{"1.3": 4}}},
+		"too many turns":  {"130-65535-4": {Effects: map[string]int{"1.2": 100}}},
+		"no turns":        {"2105-1-3": {Effects: map[string]int{"1.2": 3}}},
 	} {
 		if _, err := buildTable(fakeTable(), e); err == nil {
 			t.Errorf("%s was accepted", name)
@@ -330,7 +353,7 @@ func TestRankFollowsPower(t *testing.T) {
 
 // Someone who edited the game with an older version must keep their true originals.
 func TestKeepsOlderBackups(t *testing.T) {
-	for _, gen := range []int{gen1, gen2, gen3} {
+	for _, gen := range []int{gen1, gen2, gen3, gen4, gen5} {
 		dir, bk := setup(t)
 		for _, l := range languages {
 			pac := filepath.Join(dir, "table"+l+".pac")
@@ -338,12 +361,20 @@ func TestKeepsOlderBackups(t *testing.T) {
 			i := bytes.LastIndex(b, []byte("#TBL"))
 			tbl := b[i : len(b)-len(trailing)]
 			orig := append([]byte(nil), tbl...)
-			n, err := normalise(tbl, nil, gen)
+			var quartz []byte
+			at := bytes.Index(b, fakeQuartz())
+			if gen >= gen4 {
+				quartz = fakeQuartz()
+			}
+			n, err := normalise(tbl, quartz, nil, gen)
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := sha256.Sum256(append(append(append([]byte(nil), b[:i]...), n...), trailing...))
-			os.WriteFile(filepath.Join(bk, "table"+l+"-"+hex.EncodeToString(h[:])[:20]+".tbl"), orig, 0o644)
+			blank := append([]byte(nil), b...)
+			copy(blank[i:], n[:len(tbl)])
+			copy(blank[at:], n[len(tbl):])
+			h := sha256.Sum256(blank)
+			os.WriteFile(filepath.Join(bk, "table"+l+"-"+hex.EncodeToString(h[:])[:20]+".tbl"), append(orig[:len(orig):len(orig)], quartz...), 0o644)
 
 			old := map[string]edit{"2001-0-2": {Power: ip(999)}, "130-65535-4": {Status: map[string]int{"1": 60}}}
 			migrate(old)
@@ -365,7 +396,7 @@ func TestKeepsOlderBackups(t *testing.T) {
 				if s.Orig.Power != 125 || s.Game.Power != 999 || a.Orig.Effects["1.1"] != 20 || a.Game.Effects["1.1"] != 60 {
 					t.Errorf("gen %d %s: %+v %+v", gen, f.lang, s, a)
 				}
-				if q := listQuartz(f); len(q) != 2 || q[1].Orig != q[1].Game || q[1].Orig.Elements != [elements]int{0, 0, 0, 0, 2, 1, 2} {
+				if q := listQuartz(f); len(q) != len(testQuartzes) || q[1].Orig != q[1].Game || q[1].Orig.Elements != [elements]int{0, 0, 0, 0, 2, 1, 2} {
 					t.Errorf("gen %d %s: %+v", gen, f.lang, q)
 				}
 				if !staleRanks(f) {
@@ -389,11 +420,30 @@ func TestKeepsOlderBackups(t *testing.T) {
 	}
 }
 
+// Versions before 1.2.0 left the turns of ailments in the fingerprint, so finding their backups needs that too.
+func TestTurnsInFingerprint(t *testing.T) {
+	for gen, want := range map[int]uint32{gen1: 3, gen2: 3, gen3: 3, gen4: 3, gen5: 0, gen6: 0} {
+		b, err := normalise(fakeTable(), nil, nil, gen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs, _ := rows(b)
+		for _, r := range rs {
+			if rowKey(r) != "130-65535-4" {
+				continue
+			}
+			if chance, turns := le.Uint32(effectVal(r, 1, 1)), le.Uint32(effectVal(r, 1, 2)); chance != 0 || turns != want {
+				t.Errorf("gen %d: chance %d, turns %d", gen, chance, turns)
+			}
+		}
+	}
+}
+
 func TestQuartz(t *testing.T) {
 	dir, bk := setup(t)
 	ts := open(t, dir, bk)
 	base := ts[0].base
-	if q := listQuartz(ts[0]); len(q) != 2 || q[1].Name != "Test Haste 2" || q[1].Element != 5 || q[1].Key != "quartz-4111" {
+	if q := listQuartz(ts[0]); len(q) != len(testQuartzes) || q[1].Name != "Test Haste 2" || q[1].Element != 5 || q[1].Key != "quartz-4111" {
 		t.Fatalf("%+v", q)
 	}
 	edits := map[string]edit{

@@ -60,6 +60,10 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:172px minmax(0,1fr)}
 .cols{columns:2 400px;column-gap:48px}
 .cols section{break-inside:avoid;padding-bottom:12px}
 .cols h3{font:700 19px AR,Georgia,serif;margin:0 0 2px}
+.effect{display:flex;align-items:baseline;gap:10px}.effect .remove{margin-left:auto;padding:1px 10px;font-size:14.5px;background:none}
+.effect small{color:var(--brass);font-size:14.5px}.effect.added h3{color:var(--brass)}
+.adder{display:flex;align-items:center;gap:12px;margin:2px 0 14px;color:var(--dim)}.adder select{color:var(--text);background:var(--lift)}
+.recount{color:var(--dim);margin:0 0 14px;max-width:75ch}
 .field{display:grid;grid-template-columns:132px minmax(90px,1fr) 84px;gap:0 14px;align-items:center;min-height:42px}
 .field .note{grid-column:2/-1;color:var(--dim);font-size:14.5px;line-height:1.2;margin-top:-4px;padding-bottom:4px}
 .field label{grid-column:1;line-height:1.15}

@@ -4,6 +4,7 @@ const CHARS = ['Estelle','Joshua','Schera','Olivier','Kloe','Agate','Tita','Zin'
 const ELEMENTS = {1:['Earth','#c99a5b'],2:['Water','#5fa8ec'],3:['Fire','#ee7352'],4:['Wind','#5fc08a'],5:['Time','#a58be0'],6:['Space','#ecd16a'],7:['Mirage','#c8d2e6']};
 const QUARTZ = 'quartz';
 const TYPES = {1:'Normal attack',2:'Craft',3:'S-Craft',4:'Art',[QUARTZ]:'Quartz'};
+const PER_CENT = ['ACC', 'EVA', 'AEV', 'CRT'];
 const TIERS = ['', '15%', '30%', '45%'], MOVE_TIERS = ['', '2', '4', '6'];
 // skills holds quartz too, marked with cat QUARTZ, so both share editing, presets and search.
 let S = {}, skills = [], byKey = {}, vals = {}, group = 'c0', type = 0, opened = null;
@@ -18,9 +19,15 @@ function diff(v, o) {
   const d = {};
   for (const f of ['power','cost','cast','delay','stun']) if (v[f] !== o[f]) d[f] = v[f];
   v.elements?.forEach((n, i) => { if (n !== o.elements[i]) (d.elements ??= {})[i + 1] = n; });
+  if (v.slots && sorted(v.slots) !== sorted(o.slots)) d.slots = filled(v.slots);
+  v.flats?.forEach((n, i) => { if (n !== o.flats[i]) (d.flats ??= {})[flatStats()[i].name] = n; });
   for (const k in v.effects) if (v.effects[k] !== o.effects[k]) (d.effects ??= {})[k] = v.effects[k];
   return d;
 }
+// The effects of a quartz: ID and three values each. An ID of 0 is a free slot.
+const filled = slots => slots.filter(e => e[0]);
+const sorted = slots => String(filled(slots).sort((a, b) => a[0] - b[0])); // their order makes no difference
+const flatStats = () => S.quartzChoices?.stats ?? [];
 const same = (a, b) => !Object.keys(diff(a, b)).length;
 function allEdits(from = s => vals[s.key]) {
   const out = {};
@@ -32,7 +39,9 @@ function loadEdits(edits) {
   for (const s of skills) vals[s.key] = clone(s.orig);
   for (const [k, e] of Object.entries(edits ?? {})) {
     const v = vals[k]; if (!v) { missing++; continue; }
-    const { effects, elements, status, ...rest } = e; Object.assign(v, rest);
+    const { effects, elements, slots, flats, status, ...rest } = e; Object.assign(v, rest);
+    if (slots && S.quartzChoices && v.slots) v.slots = clone(slots);
+    flatStats().forEach((f, i) => { if (flats?.[f.name] !== undefined && v.flats) v.flats[i] = flats[f.name]; });
     for (const [n, x] of Object.entries(elements ?? {})) if (v.elements) v.elements[n - 1] = x;
     for (const [key, n] of Object.entries(effects ?? {})) if (key in v.effects) v.effects[key] = n;
   }
@@ -111,19 +120,20 @@ function renderTypes() {
     .map(([k, l]) => { const b = el('button', { textContent: l, className: type === k ? 'on' : '', onclick: () => { type = k; opened = null; render(); } }); b.setAttribute('aria-pressed', type === k); return b; }));
 }
 // One slider with its number box. get and set work on the skill's current values.
-function slider({ label, get, set, orig, max, step = 1, limit = 9999, unit = '', note, marks, show, was: before }) {
+function slider({ label, get, set, orig, max, min = 0, step = 1, limit = 9999, unit = '', note, marks, show, was: before }) {
+  const part = v => Math.max(0, Math.min(1, (v - min) / (max - min)));
   const id = 'f' + Math.random().toString(36).slice(2), lab = el('label', { htmlFor: id, textContent: label });
-  const range = el('input', { type: 'range', id, min: 0, max, step }), track = el('div', { className: 'track' }, range);
-  const was = el('span', { className: 'was' }); was.style.setProperty('--o', Math.min(1, orig / max)); track.prepend(was);
-  const num = show ? el('span', { className: 'tier' }) : el('input', { type: 'number', min: 0, max: limit, step: 'any', required: true });
+  const range = el('input', { type: 'range', id, min, max, step }), track = el('div', { className: 'track' }, range);
+  const was = el('span', { className: 'was' }); was.style.setProperty('--o', part(orig ?? 0)); track.prepend(was);
+  const num = show ? el('span', { className: 'tier' }) : el('input', { type: 'number', min, max: limit, step: 'any', required: true });
   if (!show) num.setAttribute('aria-label', label);
   const text = el('p', { className: 'note' }), f = el('div', { className: 'field' });
   if (marks) { const m = el('div', { className: 'marks' }); for (const g of marks) { const i = el('i', { textContent: g.text }); i.style.setProperty('--p', g.power / max); m.append(i); } f.append(m); }
   f.append(lab, track, num, text);
   const paint = skip => {
-    const v = get(), changed = v !== orig;
+    const v = get(), changed = orig !== undefined && v !== orig; // no original: it was added
     if (range !== skip) range.value = v;
-    range.style.setProperty('--v', Math.min(1, v / max)); was.hidden = !changed;
+    range.style.setProperty('--v', part(v)); was.hidden = !changed;
     if (show) { num.textContent = show(v); range.setAttribute('aria-valuetext', show(v)); } else if (num !== skip) num.value = v;
     const parts = [note?.(v), changed && `Original: ${before ?? (show ? show(orig) : orig + unit)}`].filter(Boolean);
     text.textContent = parts.join('. '); text.hidden = !parts.length; f.classList.toggle('changed', changed);
@@ -150,11 +160,13 @@ function sliders(s) {
     // An effect with one value fits on a line of its own. The rest get a heading.
     const alone = e.params.length === 1, box = alone ? single : el('section', {}, el('h3', { textContent: e.name }));
     if (!alone) groups.push(box);
+    // How long the game lets an ailment last if no turns are set (t_condition_info.tbl).
+    const usual = e.group === 'ailment' ? `, ${e.name === 'Poison' ? 6 : 2} turns` : '';
     for (const p of e.params) {
       const orig = o.effects[p.key], base = { get: () => v.effects[p.key], set: n => v.effects[p.key] = n, orig };
       const kinds = {
         chance: { label: 'Chance', max: Math.max(100, orig), step: 5, limit: 999, unit: '%' },
-        turns: { label: 'Turns', max: 10, limit: 99, note: n => n ? '' : 'Uses the game\'s default', was: orig ? undefined : 'game\'s default' },
+        turns: { label: 'Turns', max: 10, limit: 99, note: n => n ? '' : `Uses the game's default${usual}`, was: orig ? undefined : `game's default${usual}` },
         delay: { label: 'Amount', max: 150, step: 5, limit: 999 },
         percent: { label: 'Amount (%)', max: 100, step: 5, limit: 999, unit: '%' },
         cp: { label: 'CP', max: 200, step: 5, limit: 999 },
@@ -175,12 +187,71 @@ function quartzSliders(s) {
     const f = slider({ label, get: () => v[i], set: n => v[i] = Math.round(n), orig: o[i], max: 10, limit: 99 });
     f.style.setProperty('--c', c); cols[i < 4 ? 0 : 1].append(f);
   });
-  return cols;
+  return [...cols, ...(S.quartzChoices ? quartzEffects(s) : [])];
+}
+
+// What a quartz does: a section per effect it has, and one per flat stat.
+function quartzEffects(s) {
+  const v = vals[s.key], o = s.orig, limits = S.quartzChoices.limits;
+  const box = (name, own, remove, fields) => {
+    const b = el('button', { type: 'button', className: 'remove', textContent: 'Remove', onclick: () => { remove(); openBody(s.key); touched(); } });
+    b.setAttribute('aria-label', `Remove ${name}`);
+    return el('section', {}, el('div', { className: 'effect' + (own ? '' : ' added') }, el('h3', { textContent: name }), ...(own ? [] : [el('small', { textContent: 'Added' })]), b), ...fields);
+  };
+  const effects = filled(v.slots).map(e => {
+    const def = S.quartzChoices.effects.find(x => x.id === e[0]), was = o.slots.find(x => x[0] === e[0]), name = def?.name ?? `Effect ${e[0]}`;
+    const usual = /^Inflict/.test(name) ? `, ${/Poison/.test(name) ? 6 : 2} turns` : '';
+    const kinds = {
+      percent: { label: 'Amount (%)', max: 100, step: 5, unit: '%' },
+      chance: { label: 'Chance', max: 100, step: 5, unit: '%' },
+      turns: { label: 'Turns', max: 10, note: n => n ? '' : `Uses the game's default${usual}`, was: was && !was[2] ? `game's default${usual}` : undefined },
+      delay: { label: 'Amount', max: 100, step: 5 },
+      normal: { label: 'Of normal (%)', max: 100, step: 5, unit: '%', note: n => n ? '' : 'Instant' },
+      less: { label: 'Less (%)', max: 100, step: 5, unit: '%', note: n => n === 100 ? 'Arts are free' : '' },
+      meters: { label: 'Range (m)', max: 20, unit: ' m' },
+      bp: { label: 'Amount', max: 1000, step: 10, note: n => `${n / 100}% of the maximum each time`, was: was && `${was[1] / 100}%` },
+      seconds: { label: 'Every (seconds)', max: 30 },
+      tier: { label: 'Strength', max: 3, show: n => `${'↑'.repeat(n || 1)} ${(/^MOV/.test(name) ? MOVE_TIERS : TIERS)[n || 1]}`, get: () => e[3] || 1, set: n => e[3] = n <= 1 && !was?.[3] ? 0 : Math.max(1, n), orig: was && (was[3] || 1) },
+    };
+    return box(name, was, () => { v.slots = filled(v.slots).filter(x => x !== e); }, (def?.params ?? []).map(p => slider({ get: () => e[p.index], set: n => e[p.index] = Math.round(n),
+      orig: was?.[p.index], min: limits[p.kind][0], limit: limits[p.kind][1], ...kinds[p.kind], max: Math.max(kinds[p.kind].max, was?.[p.index] ?? 0, p.start) })));
+  });
+  const stats = flatStats().map((f, i) => v.flats[i] ? box(f.name, o.flats[i], () => { v.flats[i] = 0; }, [slider({ label: PER_CENT.includes(f.name) ? 'Amount (%)' : 'Amount',
+    get: () => v.flats[i], set: n => { v.flats[i] = Math.round(n); }, orig: o.flats[i] || undefined, max: { HP: 5000, EP: 500, STR: 500, DEF: 500, ATS: 500, ADF: 500, MOV: 10 }[f.name] ?? 100, step: /^(HP|EP)$/.test(f.name) ? 10 : 1, limit: f.max })]) : null).filter(Boolean);
+  return [...effects, ...stats];
+}
+
+// The list to add an effect from.
+function effectAdder(s) {
+  const v = vals[s.key], c = S.quartzChoices, has = new Set(filled(v.slots).map(e => e[0])), free = c.slots - has.size;
+  const pick = el('select', {}, el('option', { value: '', textContent: 'Add effect' })); pick.setAttribute('aria-label', 'Add an effect to this quartz');
+  const groups = c.effects.reduce((g, e) => ((g[e.group] ??= []).push(e), g), {});
+  for (const [name, list] of Object.entries(groups)) pick.append(el('optgroup', { label: free ? name : `${name} (no slot free)` }, ...list.filter(e => !has.has(e.id)).map(e => el('option', { value: e.id, textContent: e.name, disabled: !free }))));
+  pick.append(el('optgroup', { label: 'Fixed amounts (need no slot)' }, ...flatStats().map((f, i) => [f, i]).filter(([, i]) => !v.flats[i]).map(([f, i]) => el('option', { value: `flat${i}`, textContent: f.name }))));
+  pick.onchange = () => {
+    const flat = pick.value.match(/^flat(\d+)$/);
+    if (flat) { const f = flatStats()[flat[1]]; v.flats[flat[1]] = s.orig.flats[flat[1]] || { HP: 500, EP: 50, MOV: 1, SPD: 5, ACC: 5, EVA: 5, AEV: 5, CRT: 5 }[f.name] || 25; }
+    else {
+      const e = c.effects.find(x => x.id === +pick.value), was = s.orig.slots.find(x => x[0] === e.id), n = [e.id, 0, 0, 0];
+      for (const p of e.params) n[p.index] = p.start;
+      v.slots = [...filled(v.slots), was ? clone(was) : n];
+    }
+    openBody(s.key); touched();
+    $('rows').querySelector(`[data-key="${s.key}"] .cols section:last-child`)?.scrollIntoView({ block: 'nearest' });
+  };
+  return el('div', { className: 'adder' }, pick, el('span', { textContent: free ? `${free} of ${c.slots} slots free` : 'All slots are used. Remove an effect to add another.' }));
+}
+// Stats are only counted when something changes, everything else works at once.
+const COUNTED = [1001, 1002, 1004, 1005, 1006, 1007, 1008, 1010];
+function statsChanged(s) {
+  const pickStats = v => sorted(v.slots.filter(e => COUNTED.includes(e[0]))) + '|' + v.flats;
+  return pickStats(vals[s.key]) !== pickStats(s.orig);
 }
 
 function summary(s) {
   const v = vals[s.key];
-  if (s.cat === QUARTZ) return v.elements.map((n, i) => n ? `${ELEMENTS[i + 1][0]} ${n}` : '').filter(Boolean).join(', ') || 'No elements';
+  if (s.cat === QUARTZ) return [v.elements.map((n, i) => n ? `${ELEMENTS[i + 1][0]} ${n}` : '').filter(Boolean).join(', ') || 'No elements',
+    ...(S.quartzChoices ? [...filled(v.slots).map(e => S.quartzChoices.effects.find(x => x.id === e[0])?.name), ...flatStats().map((f, i) => v.flats[i] && `${f.name} +${v.flats[i]}`)] : [])].filter(Boolean).join(', ');
   return s.effects.map(e => {
     const x = Object.fromEntries(e.params.map(p => [p.kind, v.effects[p.key]]));
     if (e.group === 'up' || e.group === 'down') return e.name.replace(/ (up|down)$/, '') + ' ' + (e.group === 'up' ? '↑' : '↓').repeat(x.tier || 1);
@@ -207,13 +278,15 @@ function paintRow(s) {
   r.querySelector('.pow').textContent = v.power === undefined || s.kind === 'none' ? '' : v.power;
   r.querySelector('.grade').textContent = s.kind === 'damage' ? grade(v.power) : s.kind === 'heal' ? 'HP' : '';
   const reset = r.querySelector('.reset'); if (reset) reset.disabled = same(v, s.orig);
+  const hint = r.querySelector('.recount'); if (hint) hint.hidden = !statsChanged(s);
 }
 function openBody(key) {
   const s = byKey[key], r = $('rows').querySelector(`[data-key="${key}"]`); if (!r) return;
   r.querySelector('.body')?.remove();
   const b = el('div', { className: 'body' });
   if (plain(s.desc)) b.append(el('p', { className: 'desc', textContent: plain(s.desc) }));
-  b.append(el('div', { className: 'cols' }, ...sliders(s)),
+  const effects = s.cat === QUARTZ && S.quartzChoices;
+  b.append(el('div', { className: 'cols' }, ...sliders(s)), ...(effects ? [effectAdder(s), el('p', { className: 'recount', hidden: true, textContent: 'If someone already wears this quartz, take it out and put it back in. The game only counts HP, STR, SPD and other stats again then.' })] : []),
     el('button', { type: 'button', className: 'reset', textContent: `Reset this ${s.cat === QUARTZ ? 'quartz' : 'skill'}`, onclick: () => { vals[key] = clone(s.orig); openBody(key); touched(); } }));
   r.append(b);
 }
